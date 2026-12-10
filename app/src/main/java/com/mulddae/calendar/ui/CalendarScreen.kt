@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -67,7 +68,7 @@ fun CalendarScreen(
     val initialPage = 120
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { 241 })
     val scope = rememberCoroutineScope()
-    var showAdvisorCard by remember { mutableStateOf(true) }
+    var showAdvisorCard by remember { mutableStateOf(false) }
     var showPureMonthPlan by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -132,6 +133,7 @@ fun CalendarScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(
@@ -236,7 +238,7 @@ fun CalendarScreen(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .height(440.dp)
         ) { page ->
             val month = baseMonth.plusMonths((page - initialPage).toLong())
             MonthGrid(
@@ -304,10 +306,17 @@ private fun BestFishingAdvisorCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val top1 = (if (showPureMonthPlan) pureMonthDays else bestDays).firstOrNull()
+                val top1Text = if (!expanded && top1 != null) {
+                    " · 🥇${top1.date.monthValue}/${top1.date.dayOfMonth}(${top1.scoreFor(uiState.fishingStyle)}점)"
+                } else ""
                 Text(
-                    text = "${uiState.currentMonth.monthValue}월 추천 출조일 · ${uiState.fishingStyle.label}",
+                    text = "${uiState.currentMonth.monthValue}월 추천 · ${uiState.fishingStyle.label}$top1Text",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

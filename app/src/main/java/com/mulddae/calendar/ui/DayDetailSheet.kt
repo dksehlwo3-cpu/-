@@ -423,19 +423,21 @@ private fun DayDetailPage(
         ) {
             OutlinedButton(
                 onClick = { openInChrome(context, "https://innak.kr/bbs/board.php?bo_table=D03_2025") },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("인낚 선상조황(점주)", fontSize = 13.sp, maxLines = 1)
+                Text("선상조황(인낚)", fontSize = 12.sp, maxLines = 1)
             }
             OutlinedButton(
                 onClick = { openCalendarInsert(context, date, "${uiState.selectedPoint.name} 출조 (${mulddae.name})") },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.EventAvailable, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("출조 일정 등록", fontSize = 13.sp, maxLines = 1)
+                Text("출조 일정 등록", fontSize = 12.sp, maxLines = 1)
             }
         }
 

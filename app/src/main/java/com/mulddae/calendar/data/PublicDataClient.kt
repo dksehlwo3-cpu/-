@@ -409,6 +409,7 @@ class PublicDataClient {
 
     private fun checkGatewayError(root: JsonObject) {
         val header = root["response"]?.jsonObject?.get("header")?.jsonObject
+            ?: root["header"]?.jsonObject
             ?: root["cmmMsgHeader"]?.jsonObject
         if (header != null) {
             val code = header.str("resultCode") ?: header.str("returnReasonCode") ?: "00"
@@ -426,9 +427,9 @@ class PublicDataClient {
     }
 
     private fun extractItems(root: JsonObject): List<JsonElement> {
-        val itemsEl = root["response"]?.jsonObject
-            ?.get("body")?.jsonObject
-            ?.get("items")
+        val bodyObj = root["response"]?.jsonObject?.get("body")?.jsonObject
+            ?: root["body"]?.jsonObject
+        val itemsEl = bodyObj?.get("items")
         if (itemsEl is JsonObject) {
             val item = itemsEl["item"] ?: return emptyList()
             return when (item) {
