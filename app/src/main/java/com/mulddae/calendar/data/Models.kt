@@ -1,0 +1,212 @@
+package com.mulddae.calendar.data
+
+import com.mulddae.calendar.domain.KhoaStations
+import com.mulddae.calendar.domain.KmaGridConverter
+import com.mulddae.calendar.domain.MulddaeMode
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class PointMulddaePref {
+    AUTO,
+    WEST_7,
+    SOUTH_EAST_8
+}
+
+@Serializable
+enum class GlobalMulddaePref {
+    POINT_AUTO,
+    FORCE_WEST_7,
+    FORCE_SOUTH_EAST_8
+}
+
+@Serializable
+data class FishingPoint(
+    val id: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val stationCode: String,
+    val stationName: String,
+    val nx: Int,
+    val ny: Int,
+    val mulddaePref: PointMulddaePref = PointMulddaePref.AUTO
+) {
+    fun resolveMulddaeMode(globalPref: GlobalMulddaePref): MulddaeMode = when (globalPref) {
+        GlobalMulddaePref.FORCE_WEST_7 -> MulddaeMode.WEST_7
+        GlobalMulddaePref.FORCE_SOUTH_EAST_8 -> MulddaeMode.SOUTH_EAST_8
+        GlobalMulddaePref.POINT_AUTO -> when (mulddaePref) {
+            PointMulddaePref.WEST_7 -> MulddaeMode.WEST_7
+            PointMulddaePref.SOUTH_EAST_8 -> MulddaeMode.SOUTH_EAST_8
+            PointMulddaePref.AUTO -> KhoaStations.inferMulddaeMode(lat, lon)
+        }
+    }
+
+    fun catchReportKeyword(): String = when {
+        name.contains("사량도") -> "사량도"
+        name.contains("홍도") -> "홍도 선상"
+        name.contains("지심도") -> "지심도"
+        name.contains("생도") -> "부산 생도"
+        name.contains("영일만") -> "영일만 선상"
+        else -> name
+    }
+
+    companion object {
+        fun create(
+            id: String,
+            name: String,
+            lat: Double,
+            lon: Double,
+            stationCodeOverride: String? = null,
+            mulddaePref: PointMulddaePref = PointMulddaePref.AUTO
+        ): FishingPoint {
+            val station = stationCodeOverride?.let { KhoaStations.findByCode(it) }
+                ?: KhoaStations.findNearest(lat, lon)
+            val grid = KmaGridConverter.toGrid(lat, lon)
+            return FishingPoint(
+                id = id,
+                name = name,
+                lat = lat,
+                lon = lon,
+                stationCode = station.code,
+                stationName = station.name,
+                nx = grid.nx,
+                ny = grid.ny,
+                mulddaePref = mulddaePref
+            )
+        }
+
+        fun defaults(): List<FishingPoint> = listOf(
+            create(
+                id = "saryang_neungyang",
+                name = "사량도(능양항 앞)",
+                lat = 34.8190,
+                lon = 128.2210,
+                stationCodeOverride = "DT_0014"
+            ),
+            create(
+                id = "saryang_south",
+                name = "사량도(남쪽)",
+                lat = 34.8140,
+                lon = 128.1980,
+                stationCodeOverride = "DT_0014"
+            ),
+            create(
+                id = "hongdo_12km",
+                name = "홍도 남동 12km",
+                lat = 34.4590,
+                lon = 128.8255,
+                stationCodeOverride = "DT_0029"
+            ),
+            create(
+                id = "jisimdo_west",
+                name = "지심도 서쪽",
+                lat = 34.9470,
+                lon = 128.7450,
+                stationCodeOverride = "DT_0029"
+            ),
+            create(
+                id = "saengdo",
+                name = "생도",
+                lat = 35.0350,
+                lon = 129.0920,
+                stationCodeOverride = "DT_0005"
+            ),
+            create(
+                id = "yeongilman_3km",
+                name = "영일만항 3km",
+                lat = 36.0980,
+                lon = 129.4650,
+                stationCodeOverride = "DT_0091"
+            )
+        )
+    }
+}
+
+@Serializable
+data class TideExtreme(
+    val time: String, // "HH:mm"
+    val levelCm: Int,
+    val isHigh: Boolean
+)
+
+@Serializable
+data class TideDayCache(
+    val stationCode: String,
+    val date: String, // "yyyy-MM-dd"
+    val extremes: List<TideExtreme>,
+    val fetchedAtEpochMs: Long
+)
+
+@Serializable
+data class WaterTempCache(
+    val stationCode: String,
+    val waterTempC: Double?,
+    val observedAt: String?,
+    val fetchedAtEpochMs: Long
+)
+
+@Serializable
+data class HourlyWeather(
+    val dateTime: String, // "yyyyMMddHHmm"
+    val waveHeightM: Double?, // WAV
+    val windSpeedMs: Double?, // WSD
+    val windDirDeg: Int?,     // VEC
+    val skyCode: Int?,        // SKY: 1 맑음, 3 구름많음, 4 흐림
+    val ptyCode: Int?,        // PTY: 0 없음, 1 비, 2 비/눈, 3 눈, 4 소나기
+    val tempC: Double?        // TMP
+) {
+    fun windDirText(): String {
+        val d = windDirDeg ?: return "-"
+        val dirs = listOf("북", "북동", "동", "남동", "남", "남서", "서", "북서")
+        val idx = (((d + 22.5) % 360.0) / 45.0).toInt().coerceIn(0, 7)
+        return dirs[idx]
+    }
+
+    fun skyText(): String = when (ptyCode) {
+        1 -> "비"
+        2 -> "비/눈"
+        3 -> "눈"
+        4 -> "소나기"
+        else -> when (skyCode) {
+            1 -> "맑음"
+            3 -> "구름많음"
+            4 -> "흐림"
+            else -> "맑음"
+        }
+    }
+}
+
+@Serializable
+data class WeatherCache(
+    val nx: Int,
+    val ny: Int,
+    val forecasts: List<HourlyWeather>,
+    val fetchedAtEpochMs: Long,
+    val lastError: String? = null
+)
+
+@Serializable
+data class WarningCache(
+    val warnings: List<String>,
+    val fetchedAtEpochMs: Long,
+    val lastError: String? = null
+)
+
+@Serializable
+data class AppSettings(
+    val selectedPointId: String = "saryang_neungyang",
+    val globalMulddaePref: GlobalMulddaePref = GlobalMulddaePref.POINT_AUTO,
+    val weekStartSunday: Boolean = true,
+    val refreshIntervalHours: Int = 2,
+    val selectedCalendarIds: Set<Long> = emptySet(), // empty = all calendars
+    val widgetDisplayMonth: String = "" // "yyyy-MM" or empty for current month
+)
+
+data class CalendarEventItem(
+    val id: Long,
+    val calendarId: Long,
+    val title: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val allDay: Boolean
+)

@@ -1,0 +1,322 @@
+package com.mulddae.calendar.widget
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.LocalContext
+import androidx.glance.LocalSize
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.provideContent
+import androidx.glance.background
+import androidx.glance.color.ColorProvider
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
+import androidx.glance.text.TextStyle
+import com.mulddae.calendar.MainActivity
+import com.mulddae.calendar.data.AppStorage
+import com.mulddae.calendar.data.CalendarRepository
+import com.mulddae.calendar.domain.MulddaeCalculator
+import com.mulddae.calendar.domain.TideStrengthCategory
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+
+class LargeCalendarWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LargeCalendarWidget()
+}
+
+class LargeCalendarWidget : GlanceAppWidget() {
+
+    override val sizeMode: SizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val storage = AppStorage(context)
+        val calendarRepo = CalendarRepository(context)
+        val settings = storage.getSettings()
+        val point = storage.getSelectedPoint()
+        val mode = point.resolveMulddaeMode(settings.globalMulddaePref)
+
+        val seoul = ZoneId.of("Asia/Seoul")
+        val today = LocalDate.now(seoul)
+        val displayMonth = parseYearMonth(settings.widgetDisplayMonth)
+        val tideToday = storage.getTideDay(point.stationCode, today)
+        val waterTemp = storage.getWaterTemp(point.stationCode)
+        val weatherCache = storage.getWeather(point.nx, point.ny)
+        val warningCache = storage.getWarning()
+        val eventsMap = calendarRepo.getEventsForMonth(displayMonth, settings.selectedCalendarIds)
+        val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
+
+        provideContent {
+            val size = LocalSize.current
+            val showMoon = size.height >= 230.dp
+            val showDots = size.height >= 260.dp && size.width >= 250.dp
+
+            val bg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF152129))
+            val ink = ColorProvider(day = Color(0xFF15232D), night = Color(0xFFE6EDF2))
+            val sub = ColorProvider(day = Color(0xFF6B7B86), night = Color(0xFF8B9BA6))
+            val sea = ColorProvider(day = Color(0xFF1D6FA3), night = Color(0xFF5FB0E3))
+            val seaLight = ColorProvider(day = Color(0xFFE3F0F8), night = Color(0xFF16303F))
+            val sun = ColorProvider(day = Color(0xFFD64545), night = Color(0xFFFF7B7B))
+            val sat = ColorProvider(day = Color(0xFF2F6BD6), night = Color(0xFF7FA8FF))
+            val todayBg = ColorProvider(day = Color(0xFF0F2A3D), night = Color(0xFF5FB0E3))
+            val todayFg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF0D161C))
+            val divider = ColorProvider(day = Color(0xFFE3E9EE), night = Color(0xFF24333D))
+
+            val firstDay = displayMonth.atDay(1)
+            val startDow = if (settings.weekStartSunday) 7 else 1
+            val firstOffset = (firstDay.dayOfWeek.value - startDow + 7) % 7
+            val gridStart = firstDay.minusDays(firstOffset.toLong())
+            val totalWeeks = ((firstOffset + displayMonth.lengthOfMonth() + 6) / 7).coerceAtMost(6)
+            val currentWeek = MulddaeCalculator.isoWeek(today)
+
+            val todayMulddae = MulddaeCalculator.mulddae(today, mode)
+            val todayLunar = MulddaeCalculator.toLunar(today)
+            val todayMoon = MulddaeCalculator.moonPhaseEmoji(todayLunar.day)
+            val currentWeather = WidgetDataHelper.currentWeatherForNow(weatherCache)
+            val warnings = warningCache?.warnings ?: emptyList()
+
+            Column(
+                modifier = GlanceModifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .cornerRadius(16.dp)
+                    .padding(10.dp)
+            ) {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${displayMonth.monthValue}월 · ${currentWeek}주차",
+                        style = TextStyle(color = ink, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.clickable(
+                            actionStartActivity(Intent(LocalContext.current, MainActivity::class.java))
+                        )
+                    )
+                    Spacer(modifier = GlanceModifier.width(6.dp))
+                    Text(
+                        text = "‹",
+                        style = TextStyle(color = sub, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clickable(actionRunCallback<PrevMonthAction>())
+                    )
+                    Text(
+                        text = "›",
+                        style = TextStyle(color = sub, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clickable(actionRunCallback<NextMonthAction>())
+                    )
+                    Spacer(modifier = GlanceModifier.defaultWeight())
+                    Box(
+                        modifier = GlanceModifier
+                            .background(seaLight)
+                            .cornerRadius(8.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .clickable(actionRunCallback<CyclePointAction>())
+                    ) {
+                        Text(
+                            text = "📍${point.name} ▸",
+                            style = TextStyle(color = sea, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    Text(
+                        text = "↻",
+                        style = TextStyle(color = sub, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            .clickable(actionRunCallback<RefreshWidgetAction>())
+                    )
+                }
+
+                Row(modifier = GlanceModifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                    Text(
+                        text = "주",
+                        style = TextStyle(color = sub, fontSize = 10.sp, textAlign = TextAlign.Center),
+                        modifier = GlanceModifier.width(22.dp)
+                    )
+                    val wdLabels = if (settings.weekStartSunday) {
+                        listOf("일", "월", "화", "수", "목", "금", "토")
+                    } else {
+                        listOf("월", "화", "수", "목", "금", "토", "일")
+                    }
+                    for (label in wdLabels) {
+                        val c = when (label) {
+                            "일" -> sun
+                            "토" -> sat
+                            else -> sub
+                        }
+                        Text(
+                            text = label,
+                            style = TextStyle(color = c, fontSize = 10.sp, textAlign = TextAlign.Center),
+                            modifier = GlanceModifier.defaultWeight()
+                        )
+                    }
+                }
+
+                for (w in 0 until totalWeeks) {
+                    val rowStart = gridStart.plusDays((w * 7).toLong())
+                    val monday = (0..6).map { rowStart.plusDays(it.toLong()) }
+                        .first { it.dayOfWeek == DayOfWeek.MONDAY }
+                    val weekNum = MulddaeCalculator.isoWeek(monday)
+
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = weekNum.toString(),
+                            style = TextStyle(color = sub, fontSize = 9.sp, textAlign = TextAlign.Center),
+                            modifier = GlanceModifier.width(22.dp)
+                        )
+                        for (d in 0 until 7) {
+                            val cellDate = rowStart.plusDays(d.toLong())
+                            val inMonth = cellDate.monthValue == displayMonth.monthValue
+                            val isToday = cellDate == today
+                            val lunar = MulddaeCalculator.toLunar(cellDate)
+                            val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
+                            val hol = MulddaeCalculator.holiday(cellDate)
+                            val hasEvents = eventsMap[cellDate]?.isNotEmpty() == true
+
+                            val dayColor = when {
+                                isToday -> todayFg
+                                !inMonth -> sub
+                                hol != null || cellDate.dayOfWeek == DayOfWeek.SUNDAY -> sun
+                                cellDate.dayOfWeek == DayOfWeek.SATURDAY -> sat
+                                else -> ink
+                            }
+                            val tideColor = when (mulddae.category) {
+                                TideStrengthCategory.SARI -> sea
+                                TideStrengthCategory.JOGEUM -> sub
+                                TideStrengthCategory.NORMAL -> ink
+                            }
+                            val tideWeight = if (mulddae.category == TideStrengthCategory.SARI) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            }
+
+                            val openDayIntent = Intent(LocalContext.current, MainActivity::class.java).apply {
+                                putExtra("extra_date", cellDate.toString())
+                            }
+
+                            Column(
+                                modifier = GlanceModifier
+                                    .defaultWeight()
+                                    .padding(vertical = 1.dp)
+                                    .clickable(actionStartActivity(openDayIntent)),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (isToday) {
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(todayBg)
+                                            .cornerRadius(8.dp)
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = cellDate.dayOfMonth.toString(),
+                                            style = TextStyle(
+                                                color = dayColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = cellDate.dayOfMonth.toString(),
+                                        style = TextStyle(
+                                            color = dayColor,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (inMonth) FontWeight.Medium else FontWeight.Normal
+                                        )
+                                    )
+                                }
+
+                                Text(
+                                    text = mulddae.name,
+                                    style = TextStyle(
+                                        color = tideColor,
+                                        fontSize = 9.sp,
+                                        fontWeight = tideWeight
+                                    ),
+                                    maxLines = 1
+                                )
+
+                                if (showMoon) {
+                                    val moonDot = buildString {
+                                        append(MulddaeCalculator.moonPhaseEmoji(lunar.day))
+                                        if (showDots && hasEvents) append("•")
+                                    }
+                                    Text(
+                                        text = moonDot,
+                                        style = TextStyle(color = sea, fontSize = 8.sp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(divider)
+                        .padding(vertical = 2.dp)
+                ) {}
+                Spacer(modifier = GlanceModifier.height(4.dp))
+
+                val tideStr = WidgetDataHelper.formatTideSummary(tideToday)
+                Text(
+                    text = "오늘 ${todayMulddae.name} $todayMoon | $tideStr",
+                    style = TextStyle(color = ink, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                    maxLines = 1
+                )
+
+                val weatherStr = WidgetDataHelper.formatWeatherSummary(currentWeather, warnings, waterTemp)
+                val warnColor = if (warnings.isNotEmpty()) sun else sea
+                Text(
+                    text = weatherStr,
+                    style = TextStyle(color = warnColor, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+
+                val updatedEpoch = weatherCache?.fetchedAtEpochMs ?: tideToday?.fetchedAtEpochMs
+                val updatedStr = WidgetDataHelper.formatUpdatedLabel(
+                    epochMs = updatedEpoch,
+                    error = weatherCache?.lastError,
+                    hasKeys = hasKeys
+                )
+                Text(
+                    text = updatedStr,
+                    style = TextStyle(color = sub, fontSize = 9.sp),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
