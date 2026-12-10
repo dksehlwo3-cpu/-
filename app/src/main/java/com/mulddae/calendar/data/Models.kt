@@ -186,6 +186,23 @@ data class WeatherCache(
 )
 
 @Serializable
+data class MidSeaDay(
+    val date: String, // "yyyy-MM-dd"
+    val period: String, // "오전", "오후", "종일"
+    val waveMinM: Double?,
+    val waveMaxM: Double?,
+    val skyText: String
+)
+
+@Serializable
+data class MidWeatherCache(
+    val regionCode: String,
+    val days: List<MidSeaDay>,
+    val fetchedAtEpochMs: Long,
+    val lastError: String? = null
+)
+
+@Serializable
 data class WarningCache(
     val warnings: List<String>,
     val fetchedAtEpochMs: Long,

@@ -10,6 +10,7 @@ import com.mulddae.calendar.data.CalendarEventItem
 import com.mulddae.calendar.data.CalendarRepository
 import com.mulddae.calendar.data.DeviceCalendarInfo
 import com.mulddae.calendar.data.FishingPoint
+import com.mulddae.calendar.data.MidWeatherCache
 import com.mulddae.calendar.data.PointMulddaePref
 import com.mulddae.calendar.data.PublicDataClient
 import com.mulddae.calendar.data.SyncWorker
@@ -17,6 +18,9 @@ import com.mulddae.calendar.data.TideDayCache
 import com.mulddae.calendar.data.WarningCache
 import com.mulddae.calendar.data.WaterTempCache
 import com.mulddae.calendar.data.WeatherCache
+import com.mulddae.calendar.domain.FishingStyle
+import com.mulddae.calendar.domain.KhoaStations
+import com.mulddae.calendar.domain.TimeWindow
 import com.mulddae.calendar.widget.LargeCalendarWidget
 import com.mulddae.calendar.widget.SmallSummaryWidget
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,8 +40,10 @@ data class MainUiState(
     val currentMonth: YearMonth = YearMonth.now(ZoneId.of("Asia/Seoul")),
     val todayTide: TideDayCache? = null,
     val selectedDateTide: TideDayCache? = null,
+    val tideError: String? = null,
     val waterTemp: WaterTempCache? = null,
     val weather: WeatherCache? = null,
+    val midWeather: MidWeatherCache? = null,
     val warning: WarningCache? = null,
     val monthEvents: Map<LocalDate, List<CalendarEventItem>> = emptyMap(),
     val deviceCalendars: List<DeviceCalendarInfo> = emptyList(),
@@ -45,6 +51,8 @@ data class MainUiState(
     val khoaKey: String = "",
     val kmaWeatherKey: String = "",
     val kmaWarningKey: String = "",
+    val timeWindow: TimeWindow = TimeWindow.DAY,
+    val fishingStyle: FishingStyle = FishingStyle.BOAT_RAFT,
     val isSyncing: Boolean = false,
     val syncMessage: String? = null
 )
@@ -64,6 +72,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SyncWorker.schedulePeriodic(application, storage.getSettings().refreshIntervalHours)
     }
 
+    fun getCachedTideDay(date: LocalDate): TideDayCache? {
+        val stationCode = _uiState.value.selectedPoint.stationCode
+        return storage.getTideDay(stationCode, date)
+    }
+
+    fun setTimeWindow(window: TimeWindow) {
+        _uiState.update { it.copy(timeWindow = window) }
+    }
+
+    fun setFishingStyle(style: FishingStyle) {
+        _uiState.update { it.copy(fishingStyle = style) }
+    }
+
     fun reloadAll() {
         val points = storage.getPoints()
         val settings = storage.getSettings()
@@ -72,6 +93,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val selDate = _uiState.value.selectedDate
         val month = _uiState.value.currentMonth
         val hasPerm = calendarRepo.hasReadPermission()
+        val station = KhoaStations.findByCode(selected.stationCode) ?: KhoaStations.ALL.first()
+        val midRegion = PublicDataClient.midSeaRegId(station)
 
         _uiState.update {
             it.copy(
@@ -82,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedDateTide = storage.getTideDay(selected.stationCode, selDate),
                 waterTemp = storage.getWaterTemp(selected.stationCode),
                 weather = storage.getWeather(selected.nx, selected.ny),
+                midWeather = storage.getMidWeather(midRegion),
                 warning = storage.getWarning(),
                 monthEvents = calendarRepo.getEventsForMonth(month, settings.selectedCalendarIds),
                 deviceCalendars = calendarRepo.getDeviceCalendars(),
@@ -110,20 +134,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedDate = date,
                 currentMonth = month,
                 selectedDateTide = storage.getTideDay(point.stationCode, date),
+                tideError = null,
                 monthEvents = if (monthChanged) {
                     calendarRepo.getEventsForMonth(month, it.settings.selectedCalendarIds)
                 } else it.monthEvents
             )
         }
-        if (storage.getTideDay(point.stationCode, date) == null && storage.getKhoaApiKey().isNotBlank()) {
+        val cached = storage.getTideDay(point.stationCode, date)
+        if ((cached == null || cached.extremes.isEmpty()) && storage.getKhoaApiKey().isNotBlank()) {
             viewModelScope.launch {
                 client.fetchTideDay(storage.getKhoaApiKey(), point.stationCode, date)
                     .onSuccess { cache ->
                         storage.saveTideDay(cache)
                         _uiState.update { st ->
                             if (st.selectedDate == date && st.selectedPoint.stationCode == point.stationCode) {
-                                st.copy(selectedDateTide = cache)
+                                st.copy(selectedDateTide = cache, tideError = null)
                             } else st
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { st ->
+                            if (st.selectedDate == date) st.copy(tideError = err.message) else st
                         }
                     }
             }
@@ -152,7 +183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, syncMessage = null) }
+            _uiState.update { it.copy(isSyncing = true, syncMessage = null, tideError = null) }
             val errors = mutableListOf<String>()
             val today = LocalDate.now(seoulZone)
 
@@ -160,7 +191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 client.fetchVilageWeather(weatherKey, point.nx, point.ny)
                     .onSuccess { storage.saveWeather(it) }
                     .onFailure { err ->
-                        errors += "날씨(${err.message})"
+                        errors += "단기날씨(${err.message})"
                         val prev = storage.getWeather(point.nx, point.ny)
                         storage.saveWeather(
                             WeatherCache(
@@ -172,6 +203,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
+
+                val station = KhoaStations.findByCode(point.stationCode) ?: KhoaStations.ALL.first()
+                client.fetchMidSeaForecast(weatherKey, station)
+                    .onSuccess { storage.saveMidWeather(it) }
+                    // 중기예보는 미신청 상태일 수도 있으므로 에러 메시지에만 조용히 생략
             }
 
             if (warningKey.isNotBlank()) {
@@ -188,7 +224,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 for (d in targetDates) {
                     client.fetchTideDay(khoaKey, point.stationCode, d)
                         .onSuccess { storage.saveTideDay(it) }
-                        .onFailure { err -> errors += "조석(${err.message})" }
+                        .onFailure { err ->
+                            errors += "조석(${err.message})"
+                            _uiState.update { it.copy(tideError = err.message) }
+                        }
                 }
                 SyncWorker.triggerImmediate(getApplication())
             }

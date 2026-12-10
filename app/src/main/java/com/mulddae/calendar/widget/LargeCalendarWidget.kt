@@ -36,8 +36,13 @@ import androidx.glance.text.TextStyle
 import com.mulddae.calendar.MainActivity
 import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.data.CalendarRepository
+import com.mulddae.calendar.data.PublicDataClient
+import com.mulddae.calendar.domain.FishingAdvisor
+import com.mulddae.calendar.domain.ForecastConfidence
+import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.TideStrengthCategory
+import com.mulddae.calendar.domain.TimeWindow
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -63,20 +68,35 @@ class LargeCalendarWidget : GlanceAppWidget() {
         val tideToday = storage.getTideDay(point.stationCode, today)
         val waterTemp = storage.getWaterTemp(point.stationCode)
         val weatherCache = storage.getWeather(point.nx, point.ny)
+        val station = KhoaStations.findByCode(point.stationCode) ?: KhoaStations.ALL.first()
+        val midWeatherCache = storage.getMidWeather(PublicDataClient.midSeaRegId(station))
         val warningCache = storage.getWarning()
         val eventsMap = calendarRepo.getEventsForMonth(displayMonth, settings.selectedCalendarIds)
         val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
 
         provideContent {
             val size = LocalSize.current
-            val showMoon = size.height >= 230.dp
-            val showDots = size.height >= 260.dp && size.width >= 250.dp
+            val isHuge = size.height >= 340.dp || size.width >= 320.dp
+            val isLarge = size.height >= 260.dp
+            val showMoon = size.height >= 210.dp
+            val showEventTitles = isLarge
+
+            val headerSp = if (isHuge) 17.sp else if (isLarge) 15.sp else 14.sp
+            val pointSp = if (isHuge) 13.sp else 12.sp
+            val wdSp = if (isHuge) 12.sp else 10.sp
+            val daySp = if (isHuge) 15.sp else if (isLarge) 13.sp else 11.sp
+            val mulddaeSp = if (isHuge) 12.sp else if (isLarge) 10.sp else 9.sp
+            val moonSp = if (isHuge) 11.sp else 9.sp
+            val eventSp = if (isHuge) 10.sp else 9.sp
+            val footerSp = if (isHuge) 13.sp else if (isLarge) 12.sp else 11.sp
 
             val bg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF152129))
             val ink = ColorProvider(day = Color(0xFF15232D), night = Color(0xFFE6EDF2))
             val sub = ColorProvider(day = Color(0xFF6B7B86), night = Color(0xFF8B9BA6))
             val sea = ColorProvider(day = Color(0xFF1D6FA3), night = Color(0xFF5FB0E3))
             val seaLight = ColorProvider(day = Color(0xFFE3F0F8), night = Color(0xFF16303F))
+            val rock = ColorProvider(day = Color(0xFFE67E22), night = Color(0xFFF59E0B))
+            val eventBg = ColorProvider(day = Color(0xFFE8F2FA), night = Color(0xFF1E3A4C))
             val sun = ColorProvider(day = Color(0xFFD64545), night = Color(0xFFFF7B7B))
             val sat = ColorProvider(day = Color(0xFF2F6BD6), night = Color(0xFF7FA8FF))
             val todayBg = ColorProvider(day = Color(0xFF0F2A3D), night = Color(0xFF5FB0E3))
@@ -95,6 +115,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
             val todayMoon = MulddaeCalculator.moonPhaseEmoji(todayLunar.day)
             val currentWeather = WidgetDataHelper.currentWeatherForNow(weatherCache)
             val warnings = warningCache?.warnings ?: emptyList()
+            val midDays = midWeatherCache?.days.orEmpty()
 
             Column(
                 modifier = GlanceModifier
@@ -109,7 +130,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 ) {
                     Text(
                         text = "${displayMonth.monthValue}월 · ${currentWeek}주차",
-                        style = TextStyle(color = ink, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = ink, fontSize = headerSp, fontWeight = FontWeight.Bold),
                         modifier = GlanceModifier.clickable(
                             actionStartActivity(Intent(LocalContext.current, MainActivity::class.java))
                         )
@@ -117,13 +138,13 @@ class LargeCalendarWidget : GlanceAppWidget() {
                     Spacer(modifier = GlanceModifier.width(6.dp))
                     Text(
                         text = "‹",
-                        style = TextStyle(color = sub, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = sub, fontSize = headerSp, fontWeight = FontWeight.Bold),
                         modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             .clickable(actionRunCallback<PrevMonthAction>())
                     )
                     Text(
                         text = "›",
-                        style = TextStyle(color = sub, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = sub, fontSize = headerSp, fontWeight = FontWeight.Bold),
                         modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             .clickable(actionRunCallback<NextMonthAction>())
                     )
@@ -137,14 +158,14 @@ class LargeCalendarWidget : GlanceAppWidget() {
                     ) {
                         Text(
                             text = "📍${point.name} ▸",
-                            style = TextStyle(color = sea, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            style = TextStyle(color = sea, fontSize = pointSp, fontWeight = FontWeight.Bold),
                             maxLines = 1
                         )
                     }
                     Spacer(modifier = GlanceModifier.width(4.dp))
                     Text(
                         text = "↻",
-                        style = TextStyle(color = sub, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = sub, fontSize = headerSp, fontWeight = FontWeight.Bold),
                         modifier = GlanceModifier.padding(horizontal = 4.dp, vertical = 2.dp)
                             .clickable(actionRunCallback<RefreshWidgetAction>())
                     )
@@ -153,8 +174,8 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 Row(modifier = GlanceModifier.fillMaxWidth().padding(bottom = 2.dp)) {
                     Text(
                         text = "주",
-                        style = TextStyle(color = sub, fontSize = 10.sp, textAlign = TextAlign.Center),
-                        modifier = GlanceModifier.width(22.dp)
+                        style = TextStyle(color = sub, fontSize = wdSp, textAlign = TextAlign.Center),
+                        modifier = GlanceModifier.width(24.dp)
                     )
                     val wdLabels = if (settings.weekStartSunday) {
                         listOf("일", "월", "화", "수", "목", "금", "토")
@@ -169,7 +190,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                         }
                         Text(
                             text = label,
-                            style = TextStyle(color = c, fontSize = 10.sp, textAlign = TextAlign.Center),
+                            style = TextStyle(color = c, fontSize = wdSp, textAlign = TextAlign.Center),
                             modifier = GlanceModifier.defaultWeight()
                         )
                     }
@@ -187,8 +208,8 @@ class LargeCalendarWidget : GlanceAppWidget() {
                     ) {
                         Text(
                             text = weekNum.toString(),
-                            style = TextStyle(color = sub, fontSize = 9.sp, textAlign = TextAlign.Center),
-                            modifier = GlanceModifier.width(22.dp)
+                            style = TextStyle(color = sub, fontSize = wdSp, textAlign = TextAlign.Center),
+                            modifier = GlanceModifier.width(24.dp)
                         )
                         for (d in 0 until 7) {
                             val cellDate = rowStart.plusDays(d.toLong())
@@ -197,7 +218,20 @@ class LargeCalendarWidget : GlanceAppWidget() {
                             val lunar = MulddaeCalculator.toLunar(cellDate)
                             val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
                             val hol = MulddaeCalculator.holiday(cellDate)
-                            val hasEvents = eventsMap[cellDate]?.isNotEmpty() == true
+                            val dayEvents = eventsMap[cellDate].orEmpty()
+
+                            val eval = if (inMonth && !cellDate.isBefore(today)) {
+                                FishingAdvisor.evaluateDay(
+                                    date = cellDate,
+                                    today = today,
+                                    mode = mode,
+                                    window = TimeWindow.DAY,
+                                    weather = weatherCache,
+                                    midWeatherDays = midDays,
+                                    warning = warningCache,
+                                    tideDay = storage.getTideDay(point.stationCode, cellDate)
+                                )
+                            } else null
 
                             val dayColor = when {
                                 isToday -> todayFg
@@ -224,57 +258,91 @@ class LargeCalendarWidget : GlanceAppWidget() {
                             Column(
                                 modifier = GlanceModifier
                                     .defaultWeight()
-                                    .padding(vertical = 1.dp)
+                                    .padding(horizontal = 1.dp, vertical = 1.dp)
                                     .clickable(actionStartActivity(openDayIntent)),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (isToday) {
-                                    Box(
-                                        modifier = GlanceModifier
-                                            .background(todayBg)
-                                            .cornerRadius(8.dp)
-                                            .padding(horizontal = 4.dp)
-                                    ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    if (isToday) {
+                                        Box(
+                                            modifier = GlanceModifier
+                                                .background(todayBg)
+                                                .cornerRadius(8.dp)
+                                                .padding(horizontal = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = cellDate.dayOfMonth.toString(),
+                                                style = TextStyle(
+                                                    color = dayColor,
+                                                    fontSize = daySp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            )
+                                        }
+                                    } else {
                                         Text(
                                             text = cellDate.dayOfMonth.toString(),
                                             style = TextStyle(
                                                 color = dayColor,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontSize = daySp,
+                                                fontWeight = if (inMonth) FontWeight.Bold else FontWeight.Normal
                                             )
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = cellDate.dayOfMonth.toString(),
-                                        style = TextStyle(
-                                            color = dayColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (inMonth) FontWeight.Medium else FontWeight.Normal
+                                    if (eval != null && (eval.boatScore >= 65 || eval.rockScore >= 65 || eval.hasWarning)) {
+                                        val badgeChar = when {
+                                            eval.hasWarning -> "!"
+                                            eval.confidence == ForecastConfidence.CONFIRMED -> "●"
+                                            else -> "○"
+                                        }
+                                        val badgeColor = when {
+                                            eval.hasWarning -> sun
+                                            eval.boatScore >= eval.rockScore -> sea
+                                            else -> rock
+                                        }
+                                        Text(
+                                            text = badgeChar,
+                                            style = TextStyle(color = badgeColor, fontSize = moonSp, fontWeight = FontWeight.Bold),
+                                            maxLines = 1
                                         )
-                                    )
+                                    }
                                 }
 
+                                val mulddaeMoon = if (showMoon) {
+                                    "${mulddae.name}${MulddaeCalculator.moonPhaseEmoji(lunar.day)}"
+                                } else {
+                                    mulddae.name
+                                }
                                 Text(
-                                    text = mulddae.name,
+                                    text = mulddaeMoon,
                                     style = TextStyle(
                                         color = tideColor,
-                                        fontSize = 9.sp,
+                                        fontSize = mulddaeSp,
                                         fontWeight = tideWeight
                                     ),
                                     maxLines = 1
                                 )
 
-                                if (showMoon) {
-                                    val moonDot = buildString {
-                                        append(MulddaeCalculator.moonPhaseEmoji(lunar.day))
-                                        if (showDots && hasEvents) append("•")
+                                if (showEventTitles && dayEvents.isNotEmpty()) {
+                                    val maxEv = if (isHuge) 2 else 1
+                                    dayEvents.take(maxEv).forEach { ev ->
+                                        Box(
+                                            modifier = GlanceModifier
+                                                .fillMaxWidth()
+                                                .background(eventBg)
+                                                .cornerRadius(4.dp)
+                                                .padding(horizontal = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = ev.title,
+                                                style = TextStyle(color = sea, fontSize = eventSp, fontWeight = FontWeight.Medium),
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = moonDot,
-                                        style = TextStyle(color = sea, fontSize = 8.sp),
-                                        maxLines = 1
-                                    )
                                 }
                             }
                         }
@@ -293,7 +361,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 val tideStr = WidgetDataHelper.formatTideSummary(tideToday)
                 Text(
                     text = "오늘 ${todayMulddae.name} $todayMoon | $tideStr",
-                    style = TextStyle(color = ink, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                    style = TextStyle(color = ink, fontSize = footerSp, fontWeight = FontWeight.Medium),
                     maxLines = 1
                 )
 
@@ -301,7 +369,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 val warnColor = if (warnings.isNotEmpty()) sun else sea
                 Text(
                     text = weatherStr,
-                    style = TextStyle(color = warnColor, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    style = TextStyle(color = warnColor, fontSize = footerSp, fontWeight = FontWeight.Bold),
                     maxLines = 1
                 )
 
@@ -313,7 +381,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 )
                 Text(
                     text = updatedStr,
-                    style = TextStyle(color = sub, fontSize = 9.sp),
+                    style = TextStyle(color = sub, fontSize = eventSp),
                     maxLines = 1
                 )
             }

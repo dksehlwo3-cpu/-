@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.widget.LargeCalendarWidget
 import com.mulddae.calendar.widget.SmallSummaryWidget
 import java.time.LocalDate
@@ -30,23 +31,26 @@ class SyncWorker(
         val warningKey = storage.getKmaWarningApiKey()
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
 
-        // 1. 선택 포인트의 날씨 & 특보 갱신
+        // 1. 선택 포인트의 단기예보 & 중기해상예보 & 특보 갱신
         if (weatherKey.isNotBlank()) {
-            val res = client.fetchVilageWeather(weatherKey, selected.nx, selected.ny)
-            res.onSuccess { cache ->
-                storage.saveWeather(cache)
-            }.onFailure { err ->
-                val prev = storage.getWeather(selected.nx, selected.ny)
-                storage.saveWeather(
-                    WeatherCache(
-                        nx = selected.nx,
-                        ny = selected.ny,
-                        forecasts = prev?.forecasts ?: emptyList(),
-                        fetchedAtEpochMs = prev?.fetchedAtEpochMs ?: System.currentTimeMillis(),
-                        lastError = err.message ?: "날씨 갱신 실패"
+            client.fetchVilageWeather(weatherKey, selected.nx, selected.ny)
+                .onSuccess { cache -> storage.saveWeather(cache) }
+                .onFailure { err ->
+                    val prev = storage.getWeather(selected.nx, selected.ny)
+                    storage.saveWeather(
+                        WeatherCache(
+                            nx = selected.nx,
+                            ny = selected.ny,
+                            forecasts = prev?.forecasts ?: emptyList(),
+                            fetchedAtEpochMs = prev?.fetchedAtEpochMs ?: System.currentTimeMillis(),
+                            lastError = err.message ?: "날씨 갱신 실패"
+                        )
                     )
-                )
-            }
+                }
+
+            val station = KhoaStations.findByCode(selected.stationCode) ?: KhoaStations.ALL.first()
+            client.fetchMidSeaForecast(weatherKey, station)
+                .onSuccess { storage.saveMidWeather(it) }
         }
 
         if (warningKey.isNotBlank()) {

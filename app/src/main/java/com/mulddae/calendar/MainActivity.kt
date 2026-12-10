@@ -75,6 +75,9 @@ class MainActivity : ComponentActivity() {
                             onSelectDate = viewModel::selectDate,
                             onMonthChanged = viewModel::setCurrentMonth,
                             onSyncNow = viewModel::syncCurrentPoint,
+                            onSetTimeWindow = viewModel::setTimeWindow,
+                            onSetFishingStyle = viewModel::setFishingStyle,
+                            tideProvider = viewModel::getCachedTideDay,
                             onOpenDayDetail = { date ->
                                 viewModel.selectDate(date)
                                 detailDate = date
@@ -103,6 +106,10 @@ class MainActivity : ComponentActivity() {
                         DayDetailSheet(
                             date = date,
                             uiState = uiState,
+                            onSelectDate = { newDate ->
+                                viewModel.selectDate(newDate)
+                                detailDate = newDate
+                            },
                             onDismiss = { detailDate = null }
                         )
                     }

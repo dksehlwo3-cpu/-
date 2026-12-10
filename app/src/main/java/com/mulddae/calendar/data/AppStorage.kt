@@ -120,6 +120,16 @@ class AppStorage(private val context: Context) {
         prefs.edit().putString("weather_${cache.nx}_${cache.ny}", json.encodeToString(cache)).apply()
     }
 
+    // ---------- Mid-term Sea Weather Cache ----------
+    fun getMidWeather(regionCode: String): MidWeatherCache? {
+        val raw = prefs.getString("mid_weather_${regionCode}", null) ?: return null
+        return runCatching { json.decodeFromString<MidWeatherCache>(raw) }.getOrNull()
+    }
+
+    fun saveMidWeather(cache: MidWeatherCache) {
+        prefs.edit().putString("mid_weather_${cache.regionCode}", json.encodeToString(cache)).apply()
+    }
+
     // ---------- Warning Cache ----------
     fun getWarning(): WarningCache? {
         val raw = prefs.getString(KEY_WARNING_CACHE, null) ?: return null
