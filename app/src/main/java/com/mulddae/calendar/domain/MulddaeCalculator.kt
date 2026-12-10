@@ -70,7 +70,7 @@ object MulddaeCalculator {
     fun toLunar(date: LocalDate): LunarDate {
         // KST 12:00 = UTC 03:00
         val kstNoonMillis = date.toEpochDay() * 86_400_000L + 3L * 3_600_000L
-        val cal = DangiCalendar(SEOUL_TZ)
+        val cal = DangiCalendar().apply { timeZone = SEOUL_TZ }
         cal.time = Date(kstNoonMillis)
         val extYear = cal.get(IcuCalendar.EXTENDED_YEAR)
         val month = cal.get(IcuCalendar.MONTH) + 1
