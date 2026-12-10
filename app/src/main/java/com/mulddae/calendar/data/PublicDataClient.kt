@@ -43,7 +43,7 @@ class PublicDataClient {
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 if (code !in 200..299) {
-                    error("HTTP $code")
+                    error("HTTP $code: ${body.take(100)}")
                 }
                 body
             } finally {
@@ -63,7 +63,6 @@ class PublicDataClient {
     ): Result<TideDayCache> {
         if (apiKey.isBlank()) return Result.failure(IllegalStateException("해양조사원 API 키 미입력"))
         val res = fetchTideDayInternal(apiKey, stationCode, date)
-        // 포항 DT_0091이 비어있을 경우 구 코드 DT_0009로 1회 폴백
         if (stationCode == "DT_0091" && res.getOrNull()?.extremes.isNullOrEmpty()) {
             val fallback = fetchTideDayInternal(apiKey, "DT_0009", date)
             if (!fallback.getOrNull()?.extremes.isNullOrEmpty()) {
@@ -81,7 +80,7 @@ class PublicDataClient {
         val ymd = date.format(DateTimeFormatter.BASIC_ISO_DATE)
         val encodedKey = encodeServiceKey(apiKey)
         val url = "https://apis.data.go.kr/1192136/tideFcstHghLw/GetTideFcstHghLwApiService" +
-            "?serviceKey=$encodedKey&obsCode=$stationCode&reqDate=$ymd&type=json&numOfRows=10&pageNo=1"
+            "?serviceKey=$encodedKey&obsCode=$stationCode&reqDate=$ymd&type=json&resultType=json&numOfRows=10&pageNo=1"
 
         return httpGet(url).mapCatching { body ->
             val trimmed = body.trimStart()
@@ -93,15 +92,31 @@ class PublicDataClient {
                 val items = extractItems(root)
                 items.mapNotNull { el ->
                     val obj = el.jsonObject
-                    val rawTime = obj.str("tphTime") ?: obj.str("predcDt") ?: obj.str("tph_time") ?: return@mapNotNull null
+                    val rawTime = obj.str("tphTime")
+                        ?: obj.str("predcDt")
+                        ?: obj.str("tph_time")
+                        ?: obj.str("record_time")
+                        ?: return@mapNotNull null
                     val hhmm = extractHhmm(rawTime) ?: return@mapNotNull null
-                    val level = (obj.str("tphLevel") ?: obj.str("predcTdlvVl") ?: obj.str("tph_level"))
+                    val level = (obj.str("tphLevel")
+                        ?: obj.str("predcTdlvVl")
+                        ?: obj.str("tph_level")
+                        ?: obj.str("tide_level"))
                         ?.toDoubleOrNull()?.toInt() ?: 0
-                    val hl = obj.str("hlCode") ?: obj.str("extrSe") ?: obj.str("hl_code") ?: ""
+                    val hl = obj.str("hlCode")
+                        ?: obj.str("extrSe")
+                        ?: obj.str("hl_code")
+                        ?: obj.str("tide_type")
+                        ?: ""
                     val isHigh = hl.contains("고조") || hl.equals("H", ignoreCase = true) || hl == "1"
                     TideExtreme(time = hhmm, levelCm = level, isHigh = isHigh)
                 }
             }.sortedBy { it.time }
+
+            if (extremes.isEmpty()) {
+                val preview = trimmed.replace(Regex("\\s+"), " ").take(140)
+                error("빈 응답($stationCode): $preview")
+            }
 
             TideDayCache(
                 stationCode = stationCode,
@@ -123,11 +138,22 @@ class PublicDataClient {
         val itemRegex = Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL)
         return itemRegex.findAll(xml).mapNotNull { m ->
             val block = m.groupValues[1]
-            val rawTime = xmlTag(block, "tphTime") ?: xmlTag(block, "predcDt") ?: xmlTag(block, "tph_time") ?: return@mapNotNull null
+            val rawTime = xmlTag(block, "tphTime")
+                ?: xmlTag(block, "predcDt")
+                ?: xmlTag(block, "tph_time")
+                ?: xmlTag(block, "record_time")
+                ?: return@mapNotNull null
             val hhmm = extractHhmm(rawTime) ?: return@mapNotNull null
-            val level = (xmlTag(block, "tphLevel") ?: xmlTag(block, "predcTdlvVl") ?: xmlTag(block, "tph_level"))
+            val level = (xmlTag(block, "tphLevel")
+                ?: xmlTag(block, "predcTdlvVl")
+                ?: xmlTag(block, "tph_level")
+                ?: xmlTag(block, "tide_level"))
                 ?.toDoubleOrNull()?.toInt() ?: 0
-            val hl = xmlTag(block, "hlCode") ?: xmlTag(block, "extrSe") ?: xmlTag(block, "hl_code") ?: ""
+            val hl = xmlTag(block, "hlCode")
+                ?: xmlTag(block, "extrSe")
+                ?: xmlTag(block, "hl_code")
+                ?: xmlTag(block, "tide_type")
+                ?: ""
             val isHigh = hl.contains("고조") || hl.equals("H", ignoreCase = true) || hl == "1"
             TideExtreme(time = hhmm, levelCm = level, isHigh = isHigh)
         }.toList()
@@ -147,7 +173,7 @@ class PublicDataClient {
         if (apiKey.isBlank()) return Result.failure(IllegalStateException("해양조사원 API 키 미입력"))
         val encodedKey = encodeServiceKey(apiKey)
         val url = "https://apis.data.go.kr/1192136/dtRecent/GetDTRecentApiService" +
-            "?serviceKey=$encodedKey&obsCode=$stationCode&type=json&numOfRows=5&pageNo=1"
+            "?serviceKey=$encodedKey&obsCode=$stationCode&type=json&resultType=json&numOfRows=5&pageNo=1"
 
         return httpGet(url).mapCatching { body ->
             val trimmed = body.trimStart()
@@ -242,7 +268,6 @@ class PublicDataClient {
 
     /**
      * 기상청 중기해상예보 조회 (4~10일 후 해상 파고·날씨)
-     * Endpoint: https://apis.data.go.kr/1360000/MidFcstInfoService/getMidSeaFcst
      */
     suspend fun fetchMidSeaForecast(
         apiKey: String,
@@ -343,7 +368,7 @@ class PublicDataClient {
     }
 
     /**
-     * 기상청 기상특보 조회서비스 (최근 24시간 발표 목록 중 해상/연안 특보 확인)
+     * 기상청 기상특보 조회서비스
      */
     suspend fun fetchWarnings(
         apiKey: String,

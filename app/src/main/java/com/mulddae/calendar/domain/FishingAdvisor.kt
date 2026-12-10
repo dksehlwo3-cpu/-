@@ -33,17 +33,59 @@ data class DayFishingEval(
     val date: LocalDate,
     val boatScore: Int,
     val rockScore: Int,
+    val flowPercent: Int,
+    val flowLabel: String,
     val confidence: ForecastConfidence,
-    val hasWarning: Boolean,
-    val reason: String
+    val isNoGo: Boolean,
+    val reason: String,
+    val boatBreakdown: String,
+    val rockBreakdown: String
 ) {
     fun scoreFor(style: FishingStyle): Int = when (style) {
         FishingStyle.BOAT_RAFT -> boatScore
         FishingStyle.ROCK_BREAKWATER -> rockScore
     }
+
+    fun breakdownFor(style: FishingStyle): String = when (style) {
+        FishingStyle.BOAT_RAFT -> boatBreakdown
+        FishingStyle.ROCK_BREAKWATER -> rockBreakdown
+    }
 }
 
 object FishingAdvisor {
+
+    fun waterFlowPercent(mulddae: MulddaeInfo, tideDay: TideDayCache?): Pair<Int, String> {
+        val basePct = (mulddae.strength * 100f).roundToInt().coerceIn(10, 100)
+        val extremes = tideDay?.extremes.orEmpty()
+        val pct = if (extremes.size >= 2) {
+            val rangeCm = (extremes.maxOf { it.levelCm } - extremes.minOf { it.levelCm }).coerceIn(20, 750)
+            val rangeNorm = ((rangeCm / 400.0) * 100.0).roundToInt().coerceIn(15, 100)
+            ((basePct * 0.6) + (rangeNorm * 0.4)).roundToInt().coerceIn(10, 100)
+        } else {
+            basePct
+        }
+        val label = when {
+            pct < 25 -> "매우약함"
+            pct < 45 -> "약함"
+            pct < 68 -> "보통"
+            pct < 85 -> "강함"
+            else -> "매우강함"
+        }
+        return pct to label
+    }
+
+    fun waterTempSpeciesTip(waterTempC: Double?, month: Int): String {
+        if (waterTempC == null) return "수온 정보 없음 (해양조사원 관측 대기)"
+        val tStr = String.format("%.1f°C", waterTempC)
+        val tip = when {
+            waterTempC < 9.0 -> "저수온기 — 대구·도루묵·우럭(깊은 수심) 유리, 감성돔 입질 둔화"
+            waterTempC < 12.5 -> "볼락·열기·대구 활성 적정 수온 (감성돔은 예민한 채비 추천)"
+            waterTempC <= 17.5 -> "감성돔·볼락·열기·농어 최적 활성 수온대"
+            waterTempC <= 22.0 -> "참돔·부시리·무늬오징어·감성돔 모두 활발"
+            else -> if (month in 7..9) "고수온기 — 한치·갈치·야간 낚시 유리" else "고수온 — 조류 소통 좋은 곶부리 추천"
+        }
+        return "현재 수온 $tStr · $tip"
+    }
 
     fun seasonalGuide(
         month: Int,
@@ -53,26 +95,14 @@ object FishingAdvisor {
         val isEast = point.name.contains("영일만") || point.lon >= 129.2
         return when (month) {
             12, 1, 2 -> when {
-                isEast && window == TimeWindow.DAY -> "겨울 동해 주간: 감성돔·대구·방어·학공치 (물돌이 전후 공략)"
-                isEast && window == TimeWindow.NIGHT -> "겨울 동해 야간: 볼락·열기·도루묵·호래기 (잔잔한 밤 추천)"
-                window == TimeWindow.DAY -> "겨울 남해 주간: 감성돔·열기·대구·우럭 (조류 완만한 시간 집중)"
-                else -> "겨울 남해 야간: 볼락·호래기·갈치·농어 (야간 파고·바람 필수 확인)"
+                isEast && window == TimeWindow.DAY -> "겨울 동해 주간: 감성돔·대구·방어·학공치"
+                isEast && window == TimeWindow.NIGHT -> "겨울 동해 야간: 볼락·열기·도루묵·호래기"
+                window == TimeWindow.DAY -> "겨울 남해 주간: 감성돔·열기·대구·우럭"
+                else -> "겨울 남해 야간: 볼락·호래기·갈치·농어"
             }
-            3, 4, 5 -> if (window == TimeWindow.DAY) {
-                "봄 주간: 도다리·봄 감성돔·참돔·우럭 (수온 상승기)"
-            } else {
-                "봄 야간: 볼락·갑오징어·호래기·농어"
-            }
-            6, 7, 8 -> if (window == TimeWindow.DAY) {
-                "여름 주간: 참돔·부시리·벤자리·돌돔·문어"
-            } else {
-                "여름 야간: 한치·갈치·무늬오징어·고등어"
-            }
-            else -> if (window == TimeWindow.DAY) {
-                "가을 주간: 주꾸미·갑오징어·참돔·감성돔·부시리"
-            } else {
-                "가을 야간: 갈치·무늬오징어·볼락·삼치"
-            }
+            3, 4, 5 -> if (window == TimeWindow.DAY) "봄 주간: 도다리·감성돔·참돔" else "봄 야간: 볼락·갑오징어·호래기"
+            6, 7, 8 -> if (window == TimeWindow.DAY) "여름 주간: 참돔·부시리·벤자리·문어" else "여름 야간: 한치·갈치·무늬오징어"
+            else -> if (window == TimeWindow.DAY) "가을 주간: 주꾸미·갑오징어·참돔·감성돔" else "가을 야간: 갈치·무늬오징어·볼락"
         }
     }
 
@@ -88,6 +118,7 @@ object FishingAdvisor {
     ): DayFishingEval {
         val lunar = MulddaeCalculator.toLunar(date)
         val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
+        val (flowPct, flowLbl) = waterFlowPercent(mulddae, tideDay)
         val isWeekendOrHol = date.dayOfWeek == DayOfWeek.SATURDAY ||
             date.dayOfWeek == DayOfWeek.SUNDAY ||
             MulddaeCalculator.holiday(date) != null
@@ -95,30 +126,35 @@ object FishingAdvisor {
         val hasActiveWarning = warning?.warnings?.isNotEmpty() == true &&
             (date == today || date == today.plusDays(1))
         if (hasActiveWarning) {
+            val wTitle = warning?.warnings?.firstOrNull().orEmpty()
             return DayFishingEval(
                 date = date,
                 boatScore = 0,
                 rockScore = 0,
+                flowPercent = flowPct,
+                flowLabel = flowLbl,
                 confidence = ForecastConfidence.CONFIRMED,
-                hasWarning = true,
-                reason = "기상특보 발효(${warning?.warnings?.firstOrNull().orEmpty()})"
+                isNoGo = true,
+                reason = "출조불가 ($wTitle)",
+                boatBreakdown = "기상특보 발효로 출조 제외",
+                rockBreakdown = "기상특보 발효로 출조 제외"
             )
         }
 
-        // 1. 물때 기본 점수
-        val boatTideScore = when {
-            mulddae.strength <= 0.35f -> 38 // 조금·무시·1~3물·12~13물
-            mulddae.strength <= 0.58f -> 24
-            mulddae.strength <= 0.78f -> 12
+        // 1. 물때 · 물흐름 점수 (최대 35점)
+        val boatTide = when {
+            flowPct <= 40 -> 35
+            flowPct <= 58 -> 24
+            flowPct <= 75 -> 12
             else -> 4
         }
-        val rockTideScore = when {
-            mulddae.strength in 0.35f..0.78f -> 38 // 3~7물 적당한 조류
-            mulddae.strength in 0.22f..0.88f -> 24
-            else -> 12
+        val rockTide = when {
+            flowPct in 38..74 -> 35
+            flowPct in 22..84 -> 23
+            else -> 10
         }
 
-        // 2. 시간대별 단기예보 또는 중기예보 매칭
+        // 2. 날씨 점수 (최대 40점) - 단기 / 중기 / 물때참고
         val dateBasic = date.format(DateTimeFormatter.BASIC_ISO_DATE)
         val nextBasic = date.plusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE)
         val hourlyMatches = selectWindowForecasts(weather?.forecasts.orEmpty(), dateBasic, nextBasic, window)
@@ -126,8 +162,8 @@ object FishingAdvisor {
         val midMatches = midWeatherDays.filter { it.date == dateIso }
 
         var confidence = ForecastConfidence.TIDE_ONLY
-        var weatherScore = 24 // 중립 기본값 (11일 이후)
-        val reasons = mutableListOf(mulddae.name)
+        var weatherScore = 22
+        val reasons = mutableListOf("${mulddae.name}(물흐름 $flowPct%)")
 
         if (hourlyMatches.isNotEmpty() && !date.isBefore(today)) {
             confidence = ForecastConfidence.CONFIRMED
@@ -138,23 +174,27 @@ object FishingAdvisor {
             if (maxWave >= 2.0 || maxWind >= 11.0) {
                 return DayFishingEval(
                     date = date,
-                    boatScore = 10,
-                    rockScore = 10,
+                    boatScore = 0,
+                    rockScore = 0,
+                    flowPercent = flowPct,
+                    flowLabel = flowLbl,
                     confidence = confidence,
-                    hasWarning = false,
-                    reason = "파고 ${String.format("%.1f", maxWave)}m·풍속 ${maxWind.roundToInt()}m/s 주의"
+                    isNoGo = true,
+                    reason = "출조불가 (파고 ${String.format("%.1f", maxWave)}m·풍속 ${maxWind.roundToInt()}m/s)",
+                    boatBreakdown = "기상 악화로 출조 제외",
+                    rockBreakdown = "기상 악화로 출조 제외"
                 )
             }
             weatherScore = when {
-                maxWave <= 0.7 -> 36
-                maxWave <= 1.1 -> 24
-                maxWave <= 1.5 -> 12
+                maxWave <= 0.7 -> 24
+                maxWave <= 1.1 -> 17
+                maxWave <= 1.5 -> 9
                 else -> 2
             } + when {
-                maxWind <= 5.0 -> 18
-                maxWind <= 7.5 -> 10
+                maxWind <= 5.0 -> 13
+                maxWind <= 7.5 -> 8
                 else -> 2
-            } + (if (hasRain) -12 else 4)
+            } + (if (hasRain) -8 else 3)
 
             reasons += "파고 ${String.format("%.1f", maxWave)}m"
             reasons += "풍속 ${maxWind.roundToInt()}m/s"
@@ -165,36 +205,55 @@ object FishingAdvisor {
             if (maxWave >= 2.5) {
                 return DayFishingEval(
                     date = date,
-                    boatScore = 12,
-                    rockScore = 12,
+                    boatScore = 0,
+                    rockScore = 0,
+                    flowPercent = flowPct,
+                    flowLabel = flowLbl,
                     confidence = confidence,
-                    hasWarning = false,
-                    reason = "중기 파고 ${String.format("%.1f", maxWave)}m 높음"
+                    isNoGo = true,
+                    reason = "출조불가 (중기 파고 ${String.format("%.1f", maxWave)}m)",
+                    boatBreakdown = "중기 파고 높음",
+                    rockBreakdown = "중기 파고 높음"
                 )
             }
             weatherScore = when {
-                maxWave <= 1.0 -> 36
+                maxWave <= 1.0 -> 34
                 maxWave <= 1.5 -> 24
                 maxWave <= 2.0 -> 10
                 else -> 2
-            } + (if (hasRain) -10 else 6)
+            } + (if (hasRain) -8 else 4)
             reasons += "예상파고 ${String.format("%.1f", maxWave)}m"
         }
 
-        // 3. 주간/야간 물돌이 보너스 + 주말 보너스
-        val tideTurnBonus = if (hasTideTurnInWindow(tideDay?.extremes.orEmpty(), window)) 6 else 0
-        val weekendBonus = if (isWeekendOrHol) 6 else 0
+        // 3. 물돌이 타이밍 (10점)
+        val turnScore = if (hasTideTurnInWindow(tideDay?.extremes.orEmpty(), window)) 10 else 4
 
-        val boatTotal = (boatTideScore + weatherScore + tideTurnBonus + weekendBonus).coerceIn(0, 100)
-        val rockTotal = (rockTideScore + weatherScore + tideTurnBonus + weekendBonus).coerceIn(0, 100)
+        // 4. 달 밝기 (10점) - 야간은 어두운 밤 가점, 주간은 중립 7점
+        val isDarkMoon = lunar.day in 1..4 || lunar.day in 26..30
+        val moonScore = if (window == TimeWindow.NIGHT) {
+            if (isDarkMoon) 10 else if (lunar.day in 12..18) 3 else 7
+        } else 7
+
+        // 5. 주말·공휴일 (5점)
+        val weekendScore = if (isWeekendOrHol) 5 else 0
+
+        val boatTotal = (boatTide + weatherScore + turnScore + moonScore + weekendScore).coerceIn(0, 100)
+        val rockTotal = (rockTide + weatherScore + turnScore + moonScore + weekendScore).coerceIn(0, 100)
+
+        val boatBreak = "물흐름 $boatTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore + 휴일 $weekendScore"
+        val rockBreak = "물흐름 $rockTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore + 휴일 $weekendScore"
 
         return DayFishingEval(
             date = date,
             boatScore = boatTotal,
             rockScore = rockTotal,
+            flowPercent = flowPct,
+            flowLabel = flowLbl,
             confidence = confidence,
-            hasWarning = false,
-            reason = reasons.joinToString(" · ")
+            isNoGo = false,
+            reason = reasons.joinToString(" · "),
+            boatBreakdown = boatBreak,
+            rockBreakdown = rockBreak
         )
     }
 
@@ -210,7 +269,7 @@ object FishingAdvisor {
         tideProvider: (LocalDate) -> TideDayCache?
     ): List<DayFishingEval> {
         val startDay = if (month == YearMonth.from(today)) today.dayOfMonth else 1
-        val evals = (startDay..month.lengthOfMonth()).map { day ->
+        return (startDay..month.lengthOfMonth()).map { day ->
             val d = month.atDay(day)
             evaluateDay(
                 date = d,
@@ -223,14 +282,40 @@ object FishingAdvisor {
                 tideDay = tideProvider(d)
             )
         }
-        return evals
-            .filter { !it.hasWarning && it.scoreFor(style) >= 62 }
+            .filter { !it.isNoGo && it.confidence != ForecastConfidence.TIDE_ONLY && it.scoreFor(style) >= 60 }
             .sortedWith(
                 compareByDescending<DayFishingEval> { it.confidence == ForecastConfidence.CONFIRMED }
-                    .thenByDescending { it.confidence == ForecastConfidence.TENTATIVE }
                     .thenByDescending { it.scoreFor(style) }
             )
             .take(3)
+    }
+
+    /**
+     * 한 달 계획용: 날씨 제외 순수 물때·물흐름 추천 (월 전체)
+     */
+    fun bestPureTideDaysForMonth(
+        month: YearMonth,
+        today: LocalDate,
+        mode: MulddaeMode,
+        style: FishingStyle,
+        tideProvider: (LocalDate) -> TideDayCache?
+    ): List<DayFishingEval> {
+        val startDay = if (month == YearMonth.from(today)) today.dayOfMonth else 1
+        return (startDay..month.lengthOfMonth()).map { day ->
+            val d = month.atDay(day)
+            evaluateDay(
+                date = d,
+                today = today,
+                mode = mode,
+                window = TimeWindow.DAY,
+                weather = null,
+                midWeatherDays = emptyList(),
+                warning = null,
+                tideDay = tideProvider(d)
+            )
+        }
+            .sortedByDescending { it.scoreFor(style) }
+            .take(5)
     }
 
     fun buildTideTurnSummary(
@@ -239,7 +324,7 @@ object FishingAdvisor {
         warnings: List<String>
     ): String {
         if (warnings.isNotEmpty()) {
-            return "⚠️ 기상특보: ${warnings.first()}"
+            return "⚠️ 기상특보: ${warnings.first()} (출조 자제)"
         }
         val high = extremes.firstOrNull { it.isHigh }
         val target = high ?: extremes.firstOrNull()

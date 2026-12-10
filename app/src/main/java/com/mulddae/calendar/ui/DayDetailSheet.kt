@@ -1,9 +1,14 @@
 package com.mulddae.calendar.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.CalendarContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -19,6 +24,8 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbCloudy
@@ -35,35 +42,42 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.mulddae.calendar.data.CalendarEventItem
-import com.mulddae.calendar.data.TideExtreme
 import com.mulddae.calendar.domain.FishingAdvisor
 import com.mulddae.calendar.domain.MulddaeCalculator
+import com.mulddae.calendar.domain.SunMoonCalculator
 import com.mulddae.calendar.domain.TideStrengthCategory
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.PI
 import kotlin.math.cos
 
-private data class WeatherTimelineCol(
+private data class TimelineCol(
     val date: LocalDate,
+    val hour: Int,
     val timeLabel: String,
     val isMidTerm: Boolean,
+    val isCurrentHour: Boolean,
+    val fitLabel: String,
+    val fitColor: Color,
     val skyCode: Int?,
     val ptyCode: Int?,
-    val skyText: String,
     val tempText: String,
     val waveText: String,
     val isHighWave: Boolean,
     val windText: String,
     val windDirDeg: Int?,
-    val windDirText: String
+    val tideHeightNorm: Float?, // 0.0..1.0 for graph only (no numbers)
+    val extremeTag: String?     // "만 10:13" or "간 03:25"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,6 +86,7 @@ fun DayDetailSheet(
     date: LocalDate,
     uiState: MainUiState,
     onSelectDate: (LocalDate) -> Unit,
+    onToggleFeedingAlarm: (LocalDate, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -83,7 +98,8 @@ fun DayDetailSheet(
             DayDetailPage(
                 date = date,
                 uiState = uiState,
-                onSelectDate = onSelectDate
+                onSelectDate = onSelectDate,
+                onToggleFeedingAlarm = onToggleFeedingAlarm
             )
         }
     }
@@ -93,11 +109,13 @@ fun DayDetailSheet(
 private fun DayDetailPage(
     date: LocalDate,
     uiState: MainUiState,
-    onSelectDate: (LocalDate) -> Unit
+    onSelectDate: (LocalDate) -> Unit,
+    onToggleFeedingAlarm: (LocalDate, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val seoul = ZoneId.of("Asia/Seoul")
-    val today = LocalDate.now(seoul)
+    val now = LocalDateTime.now(seoul)
+    val today = now.toLocalDate()
     val mode = uiState.selectedPoint.resolveMulddaeMode(uiState.settings.globalMulddaePref)
     val lunar = MulddaeCalculator.toLunar(date)
     val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
@@ -115,40 +133,140 @@ private fun DayDetailPage(
     val warnings = uiState.warning?.warnings.orEmpty()
     val wtemC = uiState.waterTemp?.waterTempC
 
+    val sunMoon = remember(date, uiState.selectedPoint.id) {
+        SunMoonCalculator.calculate(date, uiState.selectedPoint.lat, uiState.selectedPoint.lon, lunar.day)
+    }
+    val dayEval = remember(date, uiState.selectedPoint.id, uiState.timeWindow, uiState.weather, uiState.midWeather, uiState.warning, extremes) {
+        FishingAdvisor.evaluateDay(
+            date = date,
+            today = today,
+            mode = mode,
+            window = uiState.timeWindow,
+            weather = uiState.weather,
+            midWeatherDays = midDays,
+            warning = uiState.warning,
+            tideDay = uiState.selectedDateTide
+        )
+    }
+
     val datePrefix = date.format(DateTimeFormatter.BASIC_ISO_DATE)
     val dayForecasts = forecasts.filter { it.dateTime.startsWith(datePrefix) }
     val turnSummary = FishingAdvisor.buildTideTurnSummary(extremes, dayForecasts, warnings)
+    val wtemTip = FishingAdvisor.waterTempSpeciesTip(wtemC, date.monthValue)
 
-    // 연속 10일 바다날씨 타임라인 (단기 시간별 + 중기 오전/오후)
-    val timelineCols = remember(date, forecasts, midDays) {
-        val cols = mutableListOf<WeatherTimelineCol>()
+    // Notification permission launcher
+    var pendingAlarmIsMorning by remember { mutableStateOf<Boolean?>(null) }
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val isMorn = pendingAlarmIsMorning
+        pendingAlarmIsMorning = null
+        if (granted && isMorn != null) {
+            onToggleFeedingAlarm(date, isMorn)
+        }
+    }
+
+    fun triggerAlarmWithPerm(isMorning: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingAlarmIsMorning = isMorning
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        onToggleFeedingAlarm(date, isMorning)
+    }
+
+    val morningAlarmOn = uiState.feedingAlarms.any { it.key == "${date}_true" }
+    val nightAlarmOn = uiState.feedingAlarms.any { it.key == "${date}_false" }
+
+    // 통합 시간축 생성 (단기 + 중기 10일 + 선택일 조석 곡선 매핑)
+    val timelineCols = remember(date, forecasts, midDays, extremes) {
+        val cols = mutableListOf<TimelineCol>()
         val startDate = if (date.isBefore(today)) today else date
         val startBasic = startDate.format(DateTimeFormatter.BASIC_ISO_DATE)
         val shortItems = forecasts.filter { it.dateTime.length >= 10 && it.dateTime.substring(0, 8) >= startBasic }
         var lastShortIso = ""
+
+        // 조석 높이 보간 함수 (선택일 또는 당일 조석 데이터가 있을 때 곡선 높이 계산)
+        fun tideCurveAt(colDate: LocalDate, hour: Int): Pair<Float?, String?> {
+            if (colDate != date || extremes.size < 2) return null to null
+            val pts = extremes.mapNotNull { ex ->
+                val p = ex.time.split(":")
+                if (p.size != 2) null else Triple((p[0].toIntOrNull() ?: 0) * 60 + (p[1].toIntOrNull() ?: 0), ex.levelCm.toFloat(), ex)
+            }
+            if (pts.size < 2) return null to null
+            val minLv = pts.minOf { it.second }
+            val maxLv = pts.maxOf { it.second }
+            val span = (maxLv - minLv).coerceAtLeast(10f)
+            val targetMin = hour * 60
+
+            val nearEx = pts.minByOrNull { kotlin.math.abs(it.first - targetMin) }
+            val tag = if (nearEx != null && kotlin.math.abs(nearEx.first - targetMin) <= 45) {
+                "${if (nearEx.third.isHigh) "만" else "간"} ${nearEx.third.time}"
+            } else null
+
+            val norm = when {
+                targetMin <= pts.first().first -> (pts.first().second - minLv) / span
+                targetMin >= pts.last().first -> (pts.last().second - minLv) / span
+                else -> {
+                    val idx = pts.indexOfLast { it.first <= targetMin }.coerceIn(0, pts.lastIndex - 1)
+                    val (t1, v1, _) = pts[idx]
+                    val (t2, v2, _) = pts[idx + 1]
+                    val frac = ((targetMin - t1).toFloat() / (t2 - t1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val v = v1 + (v2 - v1) * ((1f - cos(PI * frac).toFloat()) / 2f)
+                    (v - minLv) / span
+                }
+            }
+            return norm.coerceIn(0.05f, 0.95f) to tag
+        }
+
         shortItems.forEach { w ->
             val d = LocalDate.parse(w.dateTime.substring(0, 8), DateTimeFormatter.BASIC_ISO_DATE)
+            val hr = w.dateTime.substring(8, 10).toIntOrNull() ?: 0
             lastShortIso = d.format(DateTimeFormatter.ISO_LOCAL_DATE)
-            cols += WeatherTimelineCol(
+            val wav = w.waveHeightM ?: 0.5
+            val wsd = w.windSpeedMs ?: 4.0
+            val (fitLbl, fitClr) = when {
+                wav >= 2.0 || wsd >= 11.0 -> "불가" to OceanColors.SunLight
+                wav <= 0.7 && wsd <= 5.0 -> "최고" to Color(0xFF10B981)
+                wav <= 1.2 && wsd <= 7.5 -> "좋음" to Color(0xFF3B82F6)
+                else -> "주의" to Color(0xFFF59E0B)
+            }
+            val (normH, exTag) = tideCurveAt(d, hr)
+            cols += TimelineCol(
                 date = d,
-                timeLabel = "${w.dateTime.substring(8, 10)}시",
+                hour = hr,
+                timeLabel = String.format("%02d시", hr),
                 isMidTerm = false,
+                isCurrentHour = (d == today && hr == now.hour),
+                fitLabel = fitLbl,
+                fitColor = fitClr,
                 skyCode = w.skyCode,
                 ptyCode = w.ptyCode,
-                skyText = w.skyText(),
                 tempText = w.tempC?.let { String.format("%.0f°", it) } ?: "-",
                 waveText = w.waveHeightM?.let { String.format("%.1fm", it) } ?: "-",
-                isHighWave = (w.waveHeightM ?: 0.0) >= 1.5,
+                isHighWave = wav >= 1.5,
                 windText = w.windSpeedMs?.let { String.format("%.0fm/s", it) } ?: "-",
                 windDirDeg = w.windDirDeg,
-                windDirText = w.windDirText()
+                tideHeightNorm = normH,
+                extremeTag = exTag
             )
         }
+
         val startIso = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
         midDays.filter { m ->
             m.date >= startIso && (lastShortIso.isBlank() || m.date > lastShortIso)
         }.forEach { m ->
             val d = LocalDate.parse(m.date, DateTimeFormatter.ISO_LOCAL_DATE)
+            val maxW = m.waveMaxM ?: 1.0
+            val (fitLbl, fitClr) = when {
+                maxW >= 2.2 -> "불가" to OceanColors.SunLight
+                maxW <= 1.0 -> "좋음" to Color(0xFF3B82F6)
+                else -> "보통" to Color(0xFFF59E0B)
+            }
             val waveStr = when {
                 m.waveMinM != null && m.waveMaxM != null && m.waveMinM != m.waveMaxM ->
                     "${String.format("%.1f", m.waveMinM)}~${String.format("%.1f", m.waveMaxM)}"
@@ -156,19 +274,23 @@ private fun DayDetailPage(
                 else -> "-"
             }
             val (skyC, ptyC) = parseMidSky(m.skyText)
-            cols += WeatherTimelineCol(
+            cols += TimelineCol(
                 date = d,
+                hour = if (m.period == "오전") 9 else 15,
                 timeLabel = m.period,
                 isMidTerm = true,
+                isCurrentHour = false,
+                fitLabel = fitLbl,
+                fitColor = fitClr,
                 skyCode = skyC,
                 ptyCode = ptyC,
-                skyText = m.skyText,
                 tempText = "중기",
                 waveText = waveStr,
-                isHighWave = (m.waveMaxM ?: 0.0) >= 1.5,
+                isHighWave = maxW >= 1.5,
                 windText = "-",
                 windDirDeg = null,
-                windDirText = "-"
+                tideHeightNorm = null,
+                extremeTag = null
             )
         }
         cols
@@ -182,9 +304,9 @@ private fun DayDetailPage(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
             .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 상단 날짜 헤더 (좌우 버튼 + 헤더 영역 스와이프 지원 — 하단 표 스크롤과 충돌 없음)
+        // 상단 날짜 헤더
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -204,7 +326,7 @@ private fun DayDetailPage(
             IconButton(onClick = { onSelectDate(date.minusDays(1)) }) {
                 Icon(Icons.Default.ChevronLeft, contentDescription = "이전 날")
             }
-            Text(text = moonEmoji, fontSize = 38.sp)
+            Text(text = moonEmoji, fontSize = 36.sp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "${date.monthValue}월 ${date.dayOfMonth}일 ($wd) · ${mulddae.name}",
@@ -219,14 +341,9 @@ private fun DayDetailPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val kindDesc = when (mulddae.category) {
-                    TideStrengthCategory.SARI -> "사리 무렵 · 조차가 크고 물살이 셈"
-                    TideStrengthCategory.JOGEUM -> "조금 무렵 · 조차가 작고 물살이 약함"
-                    TideStrengthCategory.NORMAL -> "보통 물때"
-                }
                 Text(
-                    text = kindDesc,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "일출 ${sunMoon.sunriseStr()} · 일몰 ${sunMoon.sunsetStr()} · ${sunMoon.moonBrightnessLabel}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
@@ -235,10 +352,10 @@ private fun DayDetailPage(
             }
         }
 
-        // 물돌이 · 핵심 한 줄 요약
+        // 출조불가 경고 또는 물돌이·점수 요약 카드
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (warnings.isNotEmpty()) {
+                containerColor = if (dayEval.isNoGo || warnings.isNotEmpty()) {
                     MaterialTheme.colorScheme.errorContainer
                 } else {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -246,25 +363,60 @@ private fun DayDetailPage(
             ),
             shape = RoundedCornerShape(10.dp)
         ) {
-            Text(
-                text = turnSummary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (warnings.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(
+                    text = if (dayEval.isNoGo) "🚫 ${dayEval.reason}" else turnSummary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (dayEval.isNoGo || warnings.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "물흐름 ${dayEval.flowPercent}%(${dayEval.flowLabel}) · ${uiState.fishingStyle.label} ${dayEval.scoreFor(uiState.fishingStyle)}점 (${dayEval.breakdownFor(uiState.fishingStyle)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = wtemTip,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 피딩타임 가벼운 알람 버튼 2개 (새벽 vs 오후·야간)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = morningAlarmOn,
+                onClick = { triggerAlarmWithPerm(true) },
+                leadingIcon = {
+                    Icon(
+                        if (morningAlarmOn) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("새벽·아침 피딩알림", fontSize = 12.sp) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = nightAlarmOn,
+                onClick = { triggerAlarmWithPerm(false) },
+                leadingIcon = {
+                    Icon(
+                        if (nightAlarmOn) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("오후·야간 피딩알림", fontSize = 12.sp) },
+                modifier = Modifier.weight(1f)
             )
         }
 
-        LinearProgressIndicator(
-            progress = { mulddae.strength },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp),
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.outline
-        )
-
-        // 인낚 선상조황(점주) Chrome 바로 열기 + 출조 일정 원터치 등록
+        // 인낚 선상조황(점주) Chrome 바로 열기 + 출조 일정 등록
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -287,27 +439,25 @@ private fun DayDetailPage(
             }
         }
 
-        // Tide Extremes + Tide Curve
+        // 간·만조 시각 요약 (중복 곡선 그래프 제거)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val wtemSuffix = wtemC?.let { String.format(" · 현재 수온 %.1f°C", it) } ?: ""
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "조석 예보 · ${uiState.selectedPoint.name} (${uiState.selectedPoint.stationName})$wtemSuffix",
+                    text = "간·만조 시각 · ${uiState.selectedPoint.name} (${uiState.selectedPoint.stationName})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 if (extremes.isEmpty()) {
-                    val errText = uiState.tideError?.let { "\n오류 내용: $it" } ?: ""
+                    val errText = uiState.tideError?.let { "\n진단 내용: $it" } ?: ""
                     Text(
                         text = "조석 데이터가 없습니다. 설정에서 해양조사원 조석예보(고, 저조) 키를 확인하고 새로고침하세요.$errText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    TideCurveChart(extremes = extremes, modifier = Modifier.fillMaxWidth().height(90.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -321,11 +471,6 @@ private fun DayDetailPage(
                                     color = if (ex.isHigh) MaterialTheme.colorScheme.primary else OceanColors.SunLight
                                 )
                                 Text(text = ex.time, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = "${ex.levelCm}cm",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }
@@ -333,14 +478,14 @@ private fun DayDetailPage(
             }
         }
 
-        // 연속 10일 바다날씨 가로 드래그 표
+        // 통합 시간축 (날씨 + 파고 + 바람 + 조석 흐름 그래프 + 현재시각 세로선)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
             shape = RoundedCornerShape(12.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "바다 날씨 (단기~중기 10일 · 옆으로 밀어 다음날 보기)",
+                    text = "시간대별 통합 바다예보 (옆으로 드래그 · 단기~중기 10일)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -351,12 +496,12 @@ private fun DayDetailPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    ContinuousWeatherTable(cols = timelineCols, waterTempC = wtemC)
+                    UnifiedWeatherAndTideTimeline(cols = timelineCols)
                 }
             }
         }
 
-        // Calendar Events
+        // 캘린더 일정
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
             shape = RoundedCornerShape(12.dp)
@@ -369,7 +514,7 @@ private fun DayDetailPage(
                 )
                 if (!uiState.hasCalendarPermission) {
                     Text(
-                        text = "캘린더 읽기 권한이 없습니다. 설정에서 권한을 허용하면 삼성·구글 캘린더 일정이 표시됩니다.",
+                        text = "캘린더 읽기 권한이 없습니다. 설정에서 권한을 허용하면 일정이 표시됩니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -384,102 +529,169 @@ private fun DayDetailPage(
                 }
             }
         }
-
-        Text(
-            text = "· 물때는 음력 날짜로 정하는 전통 표기라 실제 조석과 지역에 따라 차이가 날 수 있습니다.\n· 중기예보(4~10일)는 오전/오후 단위 해상 파고이며, 출조 전 단기예보와 기상특보를 반드시 재확인하세요.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
 @Composable
-private fun ContinuousWeatherTable(
-    cols: List<WeatherTimelineCol>,
-    waterTempC: Double?
-) {
+private fun UnifiedWeatherAndTideTimeline(cols: List<TimelineCol>) {
     val wdNames = listOf("월", "화", "수", "목", "금", "토", "일")
+    val colWidth = 58.dp
+    val colWidthPx = with(LocalDensity.current) { colWidth.toPx() }
+    val scrollState = rememberScrollState()
+    val lineColor = MaterialTheme.colorScheme.primary
+    val lowColor = OceanColors.SunLight
+    val nowLineColor = Color(0xFFEF4444)
+
     Row(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.width(46.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.Start
         ) {
             LabelCell("날짜")
             LabelCell("시간")
+            LabelCell("적합도")
             LabelCell("날씨")
             LabelCell("기온")
             LabelCell("파고")
             LabelCell("풍속")
             LabelCell("풍향")
-            if (waterTempC != null) LabelCell("수온")
+            Box(modifier = Modifier.height(64.dp), contentAlignment = Alignment.CenterStart) {
+                Text(
+                    text = "조석\n흐름",
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .horizontalScroll(scrollState)
         ) {
-            cols.forEachIndexed { idx, c ->
-                val isNewDay = idx == 0 || cols[idx - 1].date != c.date
-                val wd = wdNames[c.date.dayOfWeek.value - 1]
-                val dayHeader = if (isNewDay) "${c.date.monthValue}.${c.date.dayOfMonth}($wd)" else ""
+            val totalWidth = colWidth * cols.size
+            Column(modifier = Modifier.width(totalWidth)) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    cols.forEachIndexed { idx, c ->
+                        val isNewDay = idx == 0 || cols[idx - 1].date != c.date
+                        val wd = wdNames[c.date.dayOfWeek.value - 1]
+                        val dayHeader = if (isNewDay) "${c.date.monthValue}.${c.date.dayOfMonth}($wd)" else ""
 
-                if (isNewDay && idx > 0) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(235.dp)
-                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.width(56.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = dayHeader,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (c.isMidTerm) Color(0xFFE67E22) else MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                    }
-                    DataCell(c.timeLabel, bold = true)
-                    Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                        WeatherIcon(skyCode = c.skyCode, ptyCode = c.ptyCode)
-                    }
-                    DataCell(
-                        text = c.tempText,
-                        color = if (c.isMidTerm) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-                    )
-                    DataCell(
-                        text = c.waveText,
-                        color = if (c.isHighWave) OceanColors.SunLight else MaterialTheme.colorScheme.primary,
-                        bold = true
-                    )
-                    DataCell(c.windText)
-                    Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                        val deg = c.windDirDeg
-                        if (deg != null) {
-                            Icon(
-                                imageVector = Icons.Default.Navigation,
-                                contentDescription = c.windDirText,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .rotate((deg + 180).toFloat())
+                        Column(
+                            modifier = Modifier
+                                .width(colWidth)
+                                .then(
+                                    if (c.isCurrentHour) {
+                                        Modifier.background(nowLineColor.copy(alpha = 0.08f))
+                                    } else Modifier
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(modifier = Modifier.height(22.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = dayHeader,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (c.isMidTerm) Color(0xFFE67E22) else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                            DataCell(c.timeLabel, bold = true)
+                            DataCell(c.fitLabel, color = c.fitColor, bold = true)
+                            Box(modifier = Modifier.height(22.dp), contentAlignment = Alignment.Center) {
+                                WeatherIcon(skyCode = c.skyCode, ptyCode = c.ptyCode)
+                            }
+                            DataCell(
+                                text = c.tempText,
+                                color = if (c.isMidTerm) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                             )
-                        } else {
-                            Text("-", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            DataCell(
+                                text = c.waveText,
+                                color = if (c.isHighWave) OceanColors.SunLight else MaterialTheme.colorScheme.primary,
+                                bold = true
+                            )
+                            DataCell(c.windText)
+                            Box(modifier = Modifier.height(22.dp), contentAlignment = Alignment.Center) {
+                                val deg = c.windDirDeg
+                                if (deg != null) {
+                                    Icon(
+                                        imageVector = Icons.Default.Navigation,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .size(17.dp)
+                                            .rotate((deg + 180).toFloat())
+                                    )
+                                } else {
+                                    Text("-", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
-                    if (waterTempC != null) {
-                        DataCell(if (c.isMidTerm) "-" else String.format("%.1f°", waterTempC))
+                }
+
+                // 시간축에 딱 맞춘 조석 곡선 그래프 (물높이 숫자 없이 곡선 + 만조/간조 점만)
+                Box(modifier = Modifier.width(totalWidth).height(64.dp)) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val h = size.height
+                        val padY = 16f
+                        val curvePts = cols.mapIndexedNotNull { idx, c ->
+                            val norm = c.tideHeightNorm ?: return@mapIndexedNotNull null
+                            val x = (idx + 0.5f) * colWidthPx
+                            val y = h - padY - norm * (h - padY * 2)
+                            Triple(x, y, c)
+                        }
+                        if (curvePts.size >= 2) {
+                            val path = Path()
+                            curvePts.forEachIndexed { i, (x, y, _) ->
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path = path, color = lineColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
+                        }
+                        curvePts.forEach { (x, y, c) ->
+                            if (c.extremeTag != null) {
+                                val isHigh = c.extremeTag.startsWith("만")
+                                drawCircle(
+                                    color = if (isHigh) lineColor else lowColor,
+                                    radius = 7f,
+                                    center = Offset(x, y)
+                                )
+                            }
+                        }
+                        // 현재 시각 세로 기준선
+                        val nowIdx = cols.indexOfFirst { it.isCurrentHour }
+                        if (nowIdx >= 0) {
+                            val nx = (nowIdx + 0.5f) * colWidthPx
+                            drawLine(
+                                color = nowLineColor,
+                                start = Offset(nx, 0f),
+                                end = Offset(nx, h),
+                                strokeWidth = 2.5f
+                            )
+                        }
+                    }
+                    // 만/간 시각 라벨만 가볍게 표시
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        cols.forEach { c ->
+                            Box(
+                                modifier = Modifier.width(colWidth).fillMaxHeight(),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                c.extremeTag?.let { tag ->
+                                    Text(
+                                        text = tag,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (tag.startsWith("만")) lineColor else lowColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -498,10 +710,10 @@ private fun parseMidSky(text: String): Pair<Int?, Int?> = when {
 
 @Composable
 private fun LabelCell(text: String) {
-    Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.CenterStart) {
+    Box(modifier = Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
         Text(
             text = text,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -514,7 +726,7 @@ private fun DataCell(
     color: Color = MaterialTheme.colorScheme.onSurface,
     bold: Boolean = false
 ) {
-    Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.height(22.dp), contentAlignment = Alignment.Center) {
         Text(
             text = text,
             fontSize = 12.sp,
@@ -528,12 +740,12 @@ private fun DataCell(
 @Composable
 private fun WeatherIcon(skyCode: Int?, ptyCode: Int?) {
     when (ptyCode) {
-        1, 4 -> Icon(Icons.Default.WaterDrop, contentDescription = "비", tint = Color(0xFF3B82F6), modifier = Modifier.size(20.dp))
-        2, 3 -> Icon(Icons.Default.Grain, contentDescription = "눈/비", tint = Color(0xFF60A5FA), modifier = Modifier.size(20.dp))
+        1, 4 -> Icon(Icons.Default.WaterDrop, contentDescription = "비", tint = Color(0xFF3B82F6), modifier = Modifier.size(19.dp))
+        2, 3 -> Icon(Icons.Default.Grain, contentDescription = "눈/비", tint = Color(0xFF60A5FA), modifier = Modifier.size(19.dp))
         else -> when (skyCode) {
-            1 -> Icon(Icons.Default.WbSunny, contentDescription = "맑음", tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
-            3 -> Icon(Icons.Default.WbCloudy, contentDescription = "구름많음", tint = Color(0xFF9CA3AF), modifier = Modifier.size(20.dp))
-            else -> Icon(Icons.Default.Cloud, contentDescription = "흐림", tint = Color(0xFF6B7280), modifier = Modifier.size(20.dp))
+            1 -> Icon(Icons.Default.WbSunny, contentDescription = "맑음", tint = Color(0xFFF59E0B), modifier = Modifier.size(19.dp))
+            3 -> Icon(Icons.Default.WbCloudy, contentDescription = "구름많음", tint = Color(0xFF9CA3AF), modifier = Modifier.size(19.dp))
+            else -> Icon(Icons.Default.Cloud, contentDescription = "흐림", tint = Color(0xFF6B7280), modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -563,60 +775,6 @@ private fun openCalendarInsert(context: Context, date: LocalDate, title: String)
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
     }
     runCatching { context.startActivity(intent) }
-}
-
-@Composable
-private fun TideCurveChart(
-    extremes: List<TideExtreme>,
-    modifier: Modifier = Modifier
-) {
-    val lineColor = MaterialTheme.colorScheme.primary
-    val dotHigh = MaterialTheme.colorScheme.primary
-    val dotLow = OceanColors.SunLight
-
-    val points = extremes.mapNotNull { ex ->
-        val parts = ex.time.split(":")
-        if (parts.size != 2) return@mapNotNull null
-        val mins = (parts[0].toIntOrNull() ?: 0) * 60 + (parts[1].toIntOrNull() ?: 0)
-        Triple(mins.toFloat(), ex.levelCm.toFloat(), ex.isHigh)
-    }
-
-    Canvas(modifier = modifier) {
-        if (points.size < 2) return@Canvas
-        val minLv = points.minOf { it.second }
-        val maxLv = points.maxOf { it.second }
-        val span = (maxLv - minLv).coerceAtLeast(10f)
-        val w = size.width
-        val h = size.height
-        val padY = 14f
-
-        fun toX(mins: Float) = (mins / 1440f) * w
-        fun toY(cm: Float) = h - padY - ((cm - minLv) / span) * (h - padY * 2)
-
-        val path = Path()
-        for (i in 0 until points.size - 1) {
-            val (t1, v1, _) = points[i]
-            val (t2, v2, _) = points[i + 1]
-            val steps = 16
-            for (s in 0..steps) {
-                val frac = s / steps.toFloat()
-                val t = t1 + (t2 - t1) * frac
-                val v = v1 + (v2 - v1) * ((1f - cos(PI * frac).toFloat()) / 2f)
-                val x = toX(t)
-                val y = toY(v)
-                if (i == 0 && s == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-        }
-        drawPath(path = path, color = lineColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
-
-        points.forEach { (t, v, isHigh) ->
-            drawCircle(
-                color = if (isHigh) dotHigh else dotLow,
-                radius = 7f,
-                center = Offset(toX(t), toY(v))
-            )
-        }
-    }
 }
 
 @Composable

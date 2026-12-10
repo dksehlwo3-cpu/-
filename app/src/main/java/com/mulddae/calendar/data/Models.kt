@@ -210,13 +210,23 @@ data class WarningCache(
 )
 
 @Serializable
+data class FeedingAlarmEntry(
+    val key: String, // "${date}_${isMorning}"
+    val date: String,
+    val pointName: String,
+    val isMorning: Boolean,
+    val triggerAtEpochMs: Long,
+    val message: String
+)
+
+@Serializable
 data class AppSettings(
     val selectedPointId: String = "saryang_neungyang",
     val globalMulddaePref: GlobalMulddaePref = GlobalMulddaePref.POINT_AUTO,
     val weekStartSunday: Boolean = true,
-    val refreshIntervalHours: Int = 2,
-    val selectedCalendarIds: Set<Long> = emptySet(), // empty = all calendars
-    val widgetDisplayMonth: String = "" // "yyyy-MM" or empty for current month
+    val refreshIntervalHours: Int = 0, // 0 = 앱 열 때만 갱신 (배터리 절약)
+    val selectedCalendarIds: Set<Long> = emptySet(),
+    val widgetDisplayMonth: String = ""
 )
 
 data class CalendarEventItem(

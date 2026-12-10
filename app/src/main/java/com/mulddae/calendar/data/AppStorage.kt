@@ -88,6 +88,21 @@ class AppStorage(private val context: Context) {
         prefs.edit().putString(KEY_SETTINGS, json.encodeToString(settings)).apply()
     }
 
+    fun getLastSyncEpochMs(): Long = prefs.getLong(KEY_LAST_SYNC, 0L)
+    fun setLastSyncEpochMs(epochMs: Long) {
+        prefs.edit().putLong(KEY_LAST_SYNC, epochMs).apply()
+    }
+
+    // ---------- Feeding Alarms ----------
+    fun getFeedingAlarms(): List<FeedingAlarmEntry> {
+        val raw = prefs.getString(KEY_FEEDING_ALARMS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<FeedingAlarmEntry>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun saveFeedingAlarms(list: List<FeedingAlarmEntry>) {
+        prefs.edit().putString(KEY_FEEDING_ALARMS, json.encodeToString(list)).apply()
+    }
+
     // ---------- Tide Cache (1+ month offline support) ----------
     fun getTideDay(stationCode: String, date: LocalDate): TideDayCache? {
         val key = "tide_${stationCode}_${date.format(DateTimeFormatter.ISO_LOCAL_DATE)}"
@@ -145,7 +160,9 @@ class AppStorage(private val context: Context) {
         private const val KEY_KMA_WEATHER = "api_key_kma_weather"
         private const val KEY_KMA_WARNING = "api_key_kma_warning"
         private const val KEY_POINTS = "fishing_points_v2"
-        private const val KEY_SETTINGS = "app_settings_v2"
+        private const val KEY_SETTINGS = "app_settings_v3"
         private const val KEY_WARNING_CACHE = "warning_cache_v1"
+        private const val KEY_LAST_SYNC = "last_sync_epoch_ms"
+        private const val KEY_FEEDING_ALARMS = "feeding_alarms_v1"
     }
 }

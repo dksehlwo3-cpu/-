@@ -38,13 +38,14 @@ import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.data.CalendarRepository
 import com.mulddae.calendar.data.PublicDataClient
 import com.mulddae.calendar.domain.FishingAdvisor
-import com.mulddae.calendar.domain.ForecastConfidence
+import com.mulddae.calendar.domain.FishingStyle
 import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.TideStrengthCategory
 import com.mulddae.calendar.domain.TimeWindow
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 
 class LargeCalendarWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -74,6 +75,19 @@ class LargeCalendarWidget : GlanceAppWidget() {
         val eventsMap = calendarRepo.getEventsForMonth(displayMonth, settings.selectedCalendarIds)
         val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
 
+        val midDays = midWeatherCache?.days.orEmpty()
+        val bestRankMap = FishingAdvisor.bestDaysForMonth(
+            month = displayMonth,
+            today = today,
+            mode = mode,
+            style = FishingStyle.BOAT_RAFT,
+            window = TimeWindow.DAY,
+            weather = weatherCache,
+            midWeatherDays = midDays,
+            warning = warningCache,
+            tideProvider = { d -> storage.getTideDay(point.stationCode, d) }
+        ).mapIndexed { idx, ev -> ev.date to (idx + 1) }.toMap()
+
         provideContent {
             val size = LocalSize.current
             val isHuge = size.height >= 340.dp || size.width >= 320.dp
@@ -90,18 +104,18 @@ class LargeCalendarWidget : GlanceAppWidget() {
             val eventSp = if (isHuge) 10.sp else 9.sp
             val footerSp = if (isHuge) 13.sp else if (isLarge) 12.sp else 11.sp
 
-            val bg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF152129))
-            val ink = ColorProvider(day = Color(0xFF15232D), night = Color(0xFFE6EDF2))
-            val sub = ColorProvider(day = Color(0xFF6B7B86), night = Color(0xFF8B9BA6))
+            // OLED 배터리 절전 다크 톤
+            val bg = ColorProvider(day = Color(0xFFF8FAFC), night = Color(0xFF0A0F14))
+            val ink = ColorProvider(day = Color(0xFF15232D), night = Color(0xFFDCE4EC))
+            val sub = ColorProvider(day = Color(0xFF6B7B86), night = Color(0xFF7B8B96))
             val sea = ColorProvider(day = Color(0xFF1D6FA3), night = Color(0xFF5FB0E3))
-            val seaLight = ColorProvider(day = Color(0xFFE3F0F8), night = Color(0xFF16303F))
-            val rock = ColorProvider(day = Color(0xFFE67E22), night = Color(0xFFF59E0B))
-            val eventBg = ColorProvider(day = Color(0xFFE8F2FA), night = Color(0xFF1E3A4C))
+            val seaLight = ColorProvider(day = Color(0xFFE3F0F8), night = Color(0xFF10202C))
+            val eventBg = ColorProvider(day = Color(0xFFE8F2FA), night = Color(0xFF132736))
             val sun = ColorProvider(day = Color(0xFFD64545), night = Color(0xFFFF7B7B))
             val sat = ColorProvider(day = Color(0xFF2F6BD6), night = Color(0xFF7FA8FF))
             val todayBg = ColorProvider(day = Color(0xFF0F2A3D), night = Color(0xFF5FB0E3))
-            val todayFg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF0D161C))
-            val divider = ColorProvider(day = Color(0xFFE3E9EE), night = Color(0xFF24333D))
+            val todayFg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF0A0F14))
+            val divider = ColorProvider(day = Color(0xFFE3E9EE), night = Color(0xFF1A252E))
 
             val firstDay = displayMonth.atDay(1)
             val startDow = if (settings.weekStartSunday) 7 else 1
@@ -115,7 +129,6 @@ class LargeCalendarWidget : GlanceAppWidget() {
             val todayMoon = MulddaeCalculator.moonPhaseEmoji(todayLunar.day)
             val currentWeather = WidgetDataHelper.currentWeatherForNow(weatherCache)
             val warnings = warningCache?.warnings ?: emptyList()
-            val midDays = midWeatherCache?.days.orEmpty()
 
             Column(
                 modifier = GlanceModifier
@@ -219,6 +232,7 @@ class LargeCalendarWidget : GlanceAppWidget() {
                             val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
                             val hol = MulddaeCalculator.holiday(cellDate)
                             val dayEvents = eventsMap[cellDate].orEmpty()
+                            val rank = bestRankMap[cellDate]
 
                             val eval = if (inMonth && !cellDate.isBefore(today)) {
                                 FishingAdvisor.evaluateDay(
@@ -292,20 +306,21 @@ class LargeCalendarWidget : GlanceAppWidget() {
                                             )
                                         )
                                     }
-                                    if (eval != null && (eval.boatScore >= 65 || eval.rockScore >= 65 || eval.hasWarning)) {
-                                        val badgeChar = when {
-                                            eval.hasWarning -> "!"
-                                            eval.confidence == ForecastConfidence.CONFIRMED -> "●"
-                                            else -> "○"
-                                        }
-                                        val badgeColor = when {
-                                            eval.hasWarning -> sun
-                                            eval.boatScore >= eval.rockScore -> sea
-                                            else -> rock
+                                    if (eval?.isNoGo == true) {
+                                        Text(
+                                            text = "!",
+                                            style = TextStyle(color = sun, fontSize = moonSp, fontWeight = FontWeight.Bold),
+                                            maxLines = 1
+                                        )
+                                    } else if (rank != null) {
+                                        val medal = when (rank) {
+                                            1 -> "🥇"
+                                            2 -> "🥈"
+                                            else -> "🥉"
                                         }
                                         Text(
-                                            text = badgeChar,
-                                            style = TextStyle(color = badgeColor, fontSize = moonSp, fontWeight = FontWeight.Bold),
+                                            text = medal,
+                                            style = TextStyle(fontSize = moonSp),
                                             maxLines = 1
                                         )
                                     }

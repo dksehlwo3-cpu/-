@@ -51,7 +51,6 @@ fun SettingsScreen(
             fontWeight = FontWeight.Bold
         )
 
-        // API Keys Card
         Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -68,7 +67,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = "키는 기기 내 암호화 저장소(EncryptedSharedPreferences)에만 저장됩니다. 같은 data.go.kr 일반 인증키로 3개 서비스를 모두 신청했다면 하나만 입력 후 아래 '공통 키 적용'을 누르세요.",
+                    text = "키는 기기 내 암호화 저장소에만 저장됩니다. 같은 data.go.kr 일반 인증키로 신청했다면 하나만 입력 후 '공통 키 적용'을 누르세요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -85,7 +84,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = weatherKey,
                     onValueChange = { weatherKey = it },
-                    label = { Text("기상청 단기예보 조회서비스 2.0 키") },
+                    label = { Text("기상청 단기·중기예보 키") },
                     visualTransformation = vis,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -123,13 +122,12 @@ fun SettingsScreen(
             }
         }
 
-        // Calendar & Display Settings
         Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("달력 · 물때 표시", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("달력 · 물때 · 배터리 설정", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                 Text("물때 기준", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -160,13 +158,17 @@ fun SettingsScreen(
                     )
                 }
 
-                Text("자동 갱신 주기", style = MaterialTheme.typography.labelMedium)
+                Text("데이터 갱신 방식", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 2, 3).forEach { hr ->
+                    listOf(
+                        0 to "앱 열 때만(절전)",
+                        4 to "4시간",
+                        6 to "6시간"
+                    ).forEach { (hr, label) ->
                         FilterChip(
                             selected = uiState.settings.refreshIntervalHours == hr,
                             onClick = { onUpdateSettings { it.copy(refreshIntervalHours = hr) } },
-                            label = { Text("${hr}시간") }
+                            label = { Text(label) }
                         )
                     }
                 }
@@ -181,7 +183,6 @@ fun SettingsScreen(
             }
         }
 
-        // Device Calendar Integration
         Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)

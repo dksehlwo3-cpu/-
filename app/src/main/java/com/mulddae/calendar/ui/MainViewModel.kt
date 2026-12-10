@@ -9,6 +9,8 @@ import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.data.CalendarEventItem
 import com.mulddae.calendar.data.CalendarRepository
 import com.mulddae.calendar.data.DeviceCalendarInfo
+import com.mulddae.calendar.data.FeedingAlarmEntry
+import com.mulddae.calendar.data.FeedingAlarmScheduler
 import com.mulddae.calendar.data.FishingPoint
 import com.mulddae.calendar.data.MidWeatherCache
 import com.mulddae.calendar.data.PointMulddaePref
@@ -48,6 +50,7 @@ data class MainUiState(
     val monthEvents: Map<LocalDate, List<CalendarEventItem>> = emptyMap(),
     val deviceCalendars: List<DeviceCalendarInfo> = emptyList(),
     val hasCalendarPermission: Boolean = false,
+    val feedingAlarms: List<FeedingAlarmEntry> = emptyList(),
     val khoaKey: String = "",
     val kmaWeatherKey: String = "",
     val kmaWarningKey: String = "",
@@ -85,6 +88,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(fishingStyle = style) }
     }
 
+    fun toggleFeedingAlarm(date: LocalDate, isMorning: Boolean) {
+        val point = _uiState.value.selectedPoint
+        val res = FeedingAlarmScheduler.toggleAlarm(getApplication(), storage, date, point, isMorning)
+        val msg = if (res != null) "${res.message}이 설정되었습니다." else "피딩 알림을 해제했습니다."
+        _uiState.update { it.copy(feedingAlarms = storage.getFeedingAlarms(), syncMessage = msg) }
+    }
+
+    fun syncIfStale() {
+        val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
+        if (!hasKeys || _uiState.value.isSyncing) return
+        val elapsed = System.currentTimeMillis() - storage.getLastSyncEpochMs()
+        if (elapsed >= 30 * 60 * 1000L) {
+            syncCurrentPoint()
+        }
+    }
+
     fun reloadAll() {
         val points = storage.getPoints()
         val settings = storage.getSettings()
@@ -110,6 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 monthEvents = calendarRepo.getEventsForMonth(month, settings.selectedCalendarIds),
                 deviceCalendars = calendarRepo.getDeviceCalendars(),
                 hasCalendarPermission = hasPerm,
+                feedingAlarms = storage.getFeedingAlarms(),
                 khoaKey = storage.getKhoaApiKey(),
                 kmaWeatherKey = storage.getKmaWeatherApiKey(),
                 kmaWarningKey = storage.getKmaWarningApiKey()
@@ -207,7 +227,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val station = KhoaStations.findByCode(point.stationCode) ?: KhoaStations.ALL.first()
                 client.fetchMidSeaForecast(weatherKey, station)
                     .onSuccess { storage.saveMidWeather(it) }
-                    // 중기예보는 미신청 상태일 수도 있으므로 에러 메시지에만 조용히 생략
             }
 
             if (warningKey.isNotBlank()) {
@@ -232,6 +251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SyncWorker.triggerImmediate(getApplication())
             }
 
+            storage.setLastSyncEpochMs(System.currentTimeMillis())
             reloadAll()
             updateWidgets()
             _uiState.update {

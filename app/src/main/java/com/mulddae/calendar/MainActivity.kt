@@ -110,12 +110,20 @@ class MainActivity : ComponentActivity() {
                                 viewModel.selectDate(newDate)
                                 detailDate = newDate
                             },
+                            onToggleFeedingAlarm = { targetDate, isMorning ->
+                                viewModel.toggleFeedingAlarm(targetDate, isMorning)
+                            },
                             onDismiss = { detailDate = null }
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.syncIfStale()
     }
 
     override fun onNewIntent(intent: Intent) {

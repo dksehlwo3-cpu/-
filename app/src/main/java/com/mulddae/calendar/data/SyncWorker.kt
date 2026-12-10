@@ -2,9 +2,11 @@ package com.mulddae.calendar.data
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -31,7 +33,6 @@ class SyncWorker(
         val warningKey = storage.getKmaWarningApiKey()
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
 
-        // 1. 선택 포인트의 단기예보 & 중기해상예보 & 특보 갱신
         if (weatherKey.isNotBlank()) {
             client.fetchVilageWeather(weatherKey, selected.nx, selected.ny)
                 .onSuccess { cache -> storage.saveWeather(cache) }
@@ -56,19 +57,8 @@ class SyncWorker(
         if (warningKey.isNotBlank()) {
             client.fetchWarnings(warningKey, selected.stationCode)
                 .onSuccess { storage.saveWarning(it) }
-                .onFailure { err ->
-                    val prev = storage.getWarning()
-                    storage.saveWarning(
-                        WarningCache(
-                            warnings = prev?.warnings ?: emptyList(),
-                            fetchedAtEpochMs = prev?.fetchedAtEpochMs ?: System.currentTimeMillis(),
-                            lastError = err.message
-                        )
-                    )
-                }
         }
 
-        // 2. 선택 포인트 수온 & 등록 포인트 조석 예보(30일치 오프라인 캐시)
         if (khoaKey.isNotBlank()) {
             client.fetchLatestWaterTemp(khoaKey, selected.stationCode)
                 .onSuccess { storage.saveWaterTemp(it) }
@@ -86,7 +76,7 @@ class SyncWorker(
             }
         }
 
-        // 3. 위젯 갱신
+        storage.setLastSyncEpochMs(System.currentTimeMillis())
         runCatching { LargeCalendarWidget().updateAll(applicationContext) }
         runCatching { SmallSummaryWidget().updateAll(applicationContext) }
 
@@ -98,8 +88,18 @@ class SyncWorker(
         private const val IMMEDIATE_WORK_NAME = "mulddae_immediate_sync"
 
         fun schedulePeriodic(context: Context, intervalHours: Int) {
-            val hours = intervalHours.coerceIn(1, 6).toLong()
-            val req = PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS).build()
+            if (intervalHours <= 0) {
+                WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
+                return
+            }
+            val hours = intervalHours.coerceIn(1, 12).toLong()
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
+            val req = PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,
