@@ -527,6 +527,8 @@ private fun MonthGrid(
     val gridStart = firstDay.minusDays(offset.toLong())
     val totalWeeks = ((offset + month.lengthOfMonth() + 6) / 7).coerceAtMost(6)
     val midDays = uiState.midWeather?.days.orEmpty()
+    val currentStrength = uiState.selectedPoint.resolveCurrentStrength(uiState.marine)
+    val isEastSea = uiState.selectedPoint.isEastSea()
 
     Card(
         modifier = Modifier.fillMaxSize(),
