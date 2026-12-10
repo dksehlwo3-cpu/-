@@ -1,6 +1,8 @@
 package com.mulddae.calendar.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.mulddae.calendar.data.FishingPoint
+import com.mulddae.calendar.data.PointCurrentPref
 import com.mulddae.calendar.data.PointMulddaePref
 import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.domain.KmaGridConverter
@@ -29,7 +32,7 @@ fun PointsScreen(
     onSelectPoint: (String) -> Unit,
     onMovePoint: (String, Int) -> Unit,
     onDeletePoint: (String) -> Unit,
-    onSavePoint: (String?, String, Double, Double, String?, PointMulddaePref) -> Unit,
+    onSavePoint: (String?, String, Double, Double, String?, PointMulddaePref, PointCurrentPref) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var editingPoint by remember { mutableStateOf<FishingPoint?>(null) }
@@ -95,8 +98,10 @@ fun PointsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            val curStr = pt.resolveCurrentStrength(if (isSelected) uiState.marine else null)
+                            val curTag = if (pt.currentPref == PointCurrentPref.AUTO) "자동(${curStr.label})" else pt.currentPref.label
                             Text(
-                                text = "조석: ${pt.stationName}(${pt.stationCode}) · ${mode.label}",
+                                text = "조석: ${pt.stationName}(${pt.stationCode}) · ${mode.label} · 조류 $curTag",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -127,8 +132,8 @@ fun PointsScreen(
         PointEditDialog(
             initial = null,
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, lat, lon, stationCode, pref ->
-                onSavePoint(null, name, lat, lon, stationCode, pref)
+            onConfirm = { name, lat, lon, stationCode, pref, curPref ->
+                onSavePoint(null, name, lat, lon, stationCode, pref, curPref)
                 showAddDialog = false
             }
         )
@@ -138,8 +143,8 @@ fun PointsScreen(
         PointEditDialog(
             initial = pt,
             onDismiss = { editingPoint = null },
-            onConfirm = { name, lat, lon, stationCode, pref ->
-                onSavePoint(pt.id, name, lat, lon, stationCode, pref)
+            onConfirm = { name, lat, lon, stationCode, pref, curPref ->
+                onSavePoint(pt.id, name, lat, lon, stationCode, pref, curPref)
                 editingPoint = null
             }
         )
@@ -150,13 +155,14 @@ fun PointsScreen(
 private fun PointEditDialog(
     initial: FishingPoint?,
     onDismiss: () -> Unit,
-    onConfirm: (String, Double, Double, String?, PointMulddaePref) -> Unit
+    onConfirm: (String, Double, Double, String?, PointMulddaePref, PointCurrentPref) -> Unit
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var latText by remember { mutableStateOf(initial?.lat?.toString() ?: "34.8350") }
     var lonText by remember { mutableStateOf(initial?.lon?.toString() ?: "128.1980") }
     var stationOverride by remember { mutableStateOf<String?>(initial?.stationCode) }
     var mulddaePref by remember { mutableStateOf(initial?.mulddaePref ?: PointMulddaePref.AUTO) }
+    var currentPref by remember { mutableStateOf(initial?.currentPref ?: PointCurrentPref.AUTO) }
     var stationMenuOpen by remember { mutableStateOf(false) }
 
     val parsedLat = latText.toDoubleOrNull()
@@ -245,7 +251,10 @@ private fun PointEditDialog(
                 }
 
                 Text("물때 방식", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     listOf(
                         PointMulddaePref.AUTO to "자동",
                         PointMulddaePref.WEST_7 to "서해 7물",
@@ -258,6 +267,20 @@ private fun PointEditDialog(
                         )
                     }
                 }
+
+                Text("포인트 조류 성향", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PointCurrentPref.entries.forEach { cp ->
+                        FilterChip(
+                            selected = currentPref == cp,
+                            onClick = { currentPref = cp },
+                            label = { Text(cp.label) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -266,7 +289,7 @@ private fun PointEditDialog(
                     val lat = parsedLat ?: return@Button
                     val lon = parsedLon ?: return@Button
                     if (name.isBlank()) return@Button
-                    onConfirm(name, lat, lon, stationOverride, mulddaePref)
+                    onConfirm(name, lat, lon, stationOverride, mulddaePref, currentPref)
                 },
                 enabled = name.isNotBlank() && parsedLat != null && parsedLon != null
             ) {

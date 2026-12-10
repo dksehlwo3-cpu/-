@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
@@ -90,7 +91,7 @@ class PublicDataClient {
                 val root = json.parseToJsonElement(trimmed).jsonObject
                 checkGatewayError(root)
                 val items = extractItems(root)
-                items.mapNotNull { el ->
+                val rawList = items.mapNotNull { el ->
                     val obj = el.jsonObject
                     val rawTime = obj.str("tphTime")
                         ?: obj.str("predcDt")
@@ -108,10 +109,10 @@ class PublicDataClient {
                         ?: obj.str("hl_code")
                         ?: obj.str("tide_type")
                         ?: ""
-                    val isHigh = hl.contains("고조") || hl.equals("H", ignoreCase = true) || hl == "1"
-                    TideExtreme(time = hhmm, levelCm = level, isHigh = isHigh)
+                    Triple(hhmm, level, hl)
                 }
-            }.sortedBy { it.time }
+                normalizeTideExtremes(rawList)
+            }
 
             if (extremes.isEmpty()) {
                 val preview = trimmed.replace(Regex("\\s+"), " ").take(140)
@@ -136,7 +137,7 @@ class PublicDataClient {
             error("$msg($errCode)")
         }
         val itemRegex = Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL)
-        return itemRegex.findAll(xml).mapNotNull { m ->
+        val rawList = itemRegex.findAll(xml).mapNotNull { m ->
             val block = m.groupValues[1]
             val rawTime = xmlTag(block, "tphTime")
                 ?: xmlTag(block, "predcDt")
@@ -154,9 +155,29 @@ class PublicDataClient {
                 ?: xmlTag(block, "hl_code")
                 ?: xmlTag(block, "tide_type")
                 ?: ""
-            val isHigh = hl.contains("고조") || hl.equals("H", ignoreCase = true) || hl == "1"
-            TideExtreme(time = hhmm, levelCm = level, isHigh = isHigh)
+            Triple(hhmm, level, hl)
         }.toList()
+        return normalizeTideExtremes(rawList)
+    }
+
+    private fun normalizeTideExtremes(raw: List<Triple<String, Int, String>>): List<TideExtreme> {
+        val sorted = raw.sortedBy { it.first }
+        if (sorted.isEmpty()) return emptyList()
+        val hasDistinctLevels = sorted.size >= 2 && sorted.any { it.second != sorted.first().second }
+        val maxIdx = if (hasDistinctLevels) sorted.indices.maxByOrNull { sorted[it].second } ?: 0 else 0
+        return sorted.mapIndexed { idx, (hhmm, level, hl) ->
+            val explicitHigh = when {
+                hl.contains("고") || hl.equals("H", ignoreCase = true) -> true
+                hl.contains("저") || hl.equals("L", ignoreCase = true) -> false
+                else -> null
+            }
+            val isHigh = explicitHigh ?: if (hasDistinctLevels) {
+                (idx - maxIdx).mod(2) == 0
+            } else {
+                hl == "1" || hl == "3"
+            }
+            TideExtreme(time = hhmm, levelCm = level, isHigh = isHigh)
+        }
     }
 
     private fun xmlTag(block: String, tag: String): String? =
@@ -401,6 +422,51 @@ class PublicDataClient {
 
             WarningCache(
                 warnings = matched,
+                fetchedAtEpochMs = System.currentTimeMillis(),
+                lastError = null
+            )
+        }
+    }
+
+    /**
+     * Open-Meteo Marine API (API 키 불필요, 시간별 파고·너울·파주기·해류유속 10일)
+     */
+    suspend fun fetchOpenMeteoMarine(point: FishingPoint): Result<MarineCache> {
+        val url = "https://marine-api.open-meteo.com/v1/marine" +
+            "?latitude=${point.lat}&longitude=${point.lon}" +
+            "&hourly=wave_height,swell_wave_height,wave_period,ocean_current_velocity" +
+            "&timezone=Asia%2FSeoul&forecast_days=10"
+        return httpGet(url).mapCatching { body ->
+            val root = json.parseToJsonElement(body).jsonObject
+            val hourlyObj = root["hourly"]?.jsonObject ?: error("Marine hourly 없음")
+            val times = hourlyObj["time"]?.jsonArray.orEmpty()
+            val waves = hourlyObj["wave_height"]?.jsonArray.orEmpty()
+            val swells = hourlyObj["swell_wave_height"]?.jsonArray.orEmpty()
+            val periods = hourlyObj["wave_period"]?.jsonArray.orEmpty()
+            val currents = hourlyObj["ocean_current_velocity"]?.jsonArray.orEmpty()
+
+            val list = times.mapIndexedNotNull { idx, tEl ->
+                val rawTime = tEl.jsonPrimitive.contentOrNull ?: return@mapIndexedNotNull null
+                // "2026-12-10T21:00" -> "202612102100"
+                val dt = rawTime.replace("-", "").replace("T", "").replace(":", "")
+                if (dt.length < 12) return@mapIndexedNotNull null
+                val w = waves.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..30.0 }
+                val sw = swells.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..30.0 }
+                val pr = periods.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..40.0 }
+                val cur = currents.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 }
+                MarineHourly(
+                    dateTime = dt.substring(0, 12),
+                    waveHeightM = w,
+                    swellHeightM = sw,
+                    wavePeriodSec = pr,
+                    currentVelocityMs = cur
+                )
+            }
+            val maxCur = list.mapNotNull { it.currentVelocityMs }.maxOrNull()
+            MarineCache(
+                pointId = point.id,
+                hourly = list,
+                maxCurrentMs = maxCur,
                 fetchedAtEpochMs = System.currentTimeMillis(),
                 lastError = null
             )

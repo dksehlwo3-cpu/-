@@ -12,7 +12,9 @@ import com.mulddae.calendar.data.DeviceCalendarInfo
 import com.mulddae.calendar.data.FeedingAlarmEntry
 import com.mulddae.calendar.data.FeedingAlarmScheduler
 import com.mulddae.calendar.data.FishingPoint
+import com.mulddae.calendar.data.MarineCache
 import com.mulddae.calendar.data.MidWeatherCache
+import com.mulddae.calendar.data.PointCurrentPref
 import com.mulddae.calendar.data.PointMulddaePref
 import com.mulddae.calendar.data.PublicDataClient
 import com.mulddae.calendar.data.SyncWorker
@@ -42,9 +44,11 @@ data class MainUiState(
     val currentMonth: YearMonth = YearMonth.now(ZoneId.of("Asia/Seoul")),
     val todayTide: TideDayCache? = null,
     val selectedDateTide: TideDayCache? = null,
+    val tideByDate: Map<String, TideDayCache> = emptyMap(),
     val tideError: String? = null,
     val waterTemp: WaterTempCache? = null,
     val weather: WeatherCache? = null,
+    val marine: MarineCache? = null,
     val midWeather: MidWeatherCache? = null,
     val warning: WarningCache? = null,
     val monthEvents: Map<LocalDate, List<CalendarEventItem>> = emptyMap(),
@@ -80,6 +84,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return storage.getTideDay(stationCode, date)
     }
 
+    private fun loadTideMap(stationCode: String, today: LocalDate, anchor: LocalDate): Map<String, TideDayCache> {
+        val map = linkedMapOf<String, TideDayCache>()
+        val dates = ((-1L..11L).map { today.plusDays(it) } + (-1L..11L).map { anchor.plusDays(it) }).distinct()
+        for (d in dates) {
+            val cached = storage.getTideDay(stationCode, d)
+            if (cached != null && cached.extremes.isNotEmpty()) {
+                map[cached.date] = cached
+            }
+        }
+        return map
+    }
+
     fun setTimeWindow(window: TimeWindow) {
         _uiState.update { it.copy(timeWindow = window) }
     }
@@ -96,8 +112,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncIfStale() {
+        if (_uiState.value.isSyncing) return
+        val point = storage.getSelectedPoint()
+        val needMarine = storage.getMarine(point.id) == null
         val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
-        if (!hasKeys || _uiState.value.isSyncing) return
+        if (!hasKeys && !needMarine) return
         val elapsed = System.currentTimeMillis() - storage.getLastSyncEpochMs()
         if (elapsed >= 30 * 60 * 1000L) {
             syncCurrentPoint()
@@ -122,8 +141,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settings = settings,
                 todayTide = storage.getTideDay(selected.stationCode, today),
                 selectedDateTide = storage.getTideDay(selected.stationCode, selDate),
+                tideByDate = loadTideMap(selected.stationCode, today, selDate),
                 waterTemp = storage.getWaterTemp(selected.stationCode),
                 weather = storage.getWeather(selected.nx, selected.ny),
+                marine = storage.getMarine(selected.id),
                 midWeather = storage.getMidWeather(midRegion),
                 warning = storage.getWarning(),
                 monthEvents = calendarRepo.getEventsForMonth(month, settings.selectedCalendarIds),
@@ -149,34 +170,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val point = _uiState.value.selectedPoint
         val month = YearMonth.from(date)
         val monthChanged = month != _uiState.value.currentMonth
+        val today = LocalDate.now(seoulZone)
         _uiState.update {
             it.copy(
                 selectedDate = date,
                 currentMonth = month,
                 selectedDateTide = storage.getTideDay(point.stationCode, date),
+                tideByDate = loadTideMap(point.stationCode, today, date),
                 tideError = null,
                 monthEvents = if (monthChanged) {
                     calendarRepo.getEventsForMonth(month, it.settings.selectedCalendarIds)
                 } else it.monthEvents
             )
         }
-        val cached = storage.getTideDay(point.stationCode, date)
-        if ((cached == null || cached.extremes.isEmpty()) && storage.getKhoaApiKey().isNotBlank()) {
-            viewModelScope.launch {
-                client.fetchTideDay(storage.getKhoaApiKey(), point.stationCode, date)
-                    .onSuccess { cache ->
-                        storage.saveTideDay(cache)
-                        _uiState.update { st ->
-                            if (st.selectedDate == date && st.selectedPoint.stationCode == point.stationCode) {
-                                st.copy(selectedDateTide = cache, tideError = null)
-                            } else st
-                        }
+        val khoaKey = storage.getKhoaApiKey()
+        if (khoaKey.isNotBlank()) {
+            val needed = (-1L..3L).map { date.plusDays(it) }.filter { d ->
+                val c = storage.getTideDay(point.stationCode, d)
+                c == null || c.extremes.isEmpty()
+            }
+            if (needed.isNotEmpty()) {
+                viewModelScope.launch {
+                    for (d in needed) {
+                        client.fetchTideDay(khoaKey, point.stationCode, d)
+                            .onSuccess { cache ->
+                                storage.saveTideDay(cache)
+                                _uiState.update { st ->
+                                    if (st.selectedPoint.stationCode == point.stationCode) {
+                                        st.copy(
+                                            selectedDateTide = if (st.selectedDate == date) storage.getTideDay(point.stationCode, date) else st.selectedDateTide,
+                                            tideByDate = loadTideMap(point.stationCode, today, st.selectedDate),
+                                            tideError = if (d == date) null else st.tideError
+                                        )
+                                    } else st
+                                }
+                            }
+                            .onFailure { err ->
+                                if (d == date) {
+                                    _uiState.update { st ->
+                                        if (st.selectedDate == date) st.copy(tideError = err.message) else st
+                                    }
+                                }
+                            }
                     }
-                    .onFailure { err ->
-                        _uiState.update { st ->
-                            if (st.selectedDate == date) st.copy(tideError = err.message) else st
-                        }
-                    }
+                }
             }
         }
     }
@@ -197,15 +234,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val khoaKey = storage.getKhoaApiKey()
         val weatherKey = storage.getKmaWeatherApiKey()
         val warningKey = storage.getKmaWarningApiKey()
-        if (khoaKey.isBlank() && weatherKey.isBlank() && warningKey.isBlank()) {
-            _uiState.update { it.copy(syncMessage = "설정에서 공공데이터포털 API 키를 입력해 주세요.") }
-            return
-        }
-
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true, syncMessage = null, tideError = null) }
             val errors = mutableListOf<String>()
             val today = LocalDate.now(seoulZone)
+
+            // Open-Meteo 해상 파고·너울·유속 (API 키 불필요)
+            client.fetchOpenMeteoMarine(point)
+                .onSuccess { storage.saveMarine(it) }
 
             if (weatherKey.isNotBlank()) {
                 client.fetchVilageWeather(weatherKey, point.nx, point.ny)
@@ -239,13 +275,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 client.fetchLatestWaterTemp(khoaKey, point.stationCode)
                     .onSuccess { storage.saveWaterTemp(it) }
 
-                val targetDates = listOf(today, _uiState.value.selectedDate).distinct()
+                val selDate = _uiState.value.selectedDate
+                val targetDates = ((0L..9L).map { today.plusDays(it) } + selDate).distinct()
                 for (d in targetDates) {
+                    val isCore = (d == today || d == selDate)
+                    val existing = storage.getTideDay(point.stationCode, d)
+                    if (!isCore && existing != null && existing.extremes.isNotEmpty()) continue
                     client.fetchTideDay(khoaKey, point.stationCode, d)
                         .onSuccess { storage.saveTideDay(it) }
                         .onFailure { err ->
-                            errors += "조석(${err.message})"
-                            _uiState.update { it.copy(tideError = err.message) }
+                            if (isCore) {
+                                errors += "조석(${err.message})"
+                                _uiState.update { it.copy(tideError = err.message) }
+                            }
                         }
                 }
                 SyncWorker.triggerImmediate(getApplication())
@@ -269,7 +311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lat: Double,
         lon: Double,
         stationCodeOverride: String?,
-        mulddaePref: PointMulddaePref
+        mulddaePref: PointMulddaePref,
+        currentPref: PointCurrentPref = PointCurrentPref.AUTO
     ) {
         val current = storage.getPoints().toMutableList()
         val id = existingId ?: "pt_${System.currentTimeMillis()}"
@@ -279,7 +322,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lat = lat,
             lon = lon,
             stationCodeOverride = stationCodeOverride,
-            mulddaePref = mulddaePref
+            mulddaePref = mulddaePref,
+            currentPref = currentPref
         )
         val idx = current.indexOfFirst { it.id == id }
         if (idx >= 0) current[idx] = newPoint else current.add(newPoint)

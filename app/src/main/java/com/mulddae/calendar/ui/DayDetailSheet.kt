@@ -56,6 +56,7 @@ import com.mulddae.calendar.domain.TideStrengthCategory
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.PI
@@ -136,7 +137,12 @@ private fun DayDetailPage(
     val sunMoon = remember(date, uiState.selectedPoint.id) {
         SunMoonCalculator.calculate(date, uiState.selectedPoint.lat, uiState.selectedPoint.lon, lunar.day)
     }
-    val dayEval = remember(date, uiState.selectedPoint.id, uiState.timeWindow, uiState.weather, uiState.midWeather, uiState.warning, extremes) {
+    val currentStrength = uiState.selectedPoint.resolveCurrentStrength(uiState.marine)
+    val isEastSea = uiState.selectedPoint.isEastSea()
+    val marineMap = remember(uiState.marine) {
+        uiState.marine?.hourly?.associateBy { it.dateTime }.orEmpty()
+    }
+    val dayEval = remember(date, uiState.selectedPoint.id, uiState.timeWindow, uiState.weather, uiState.marine, uiState.midWeather, uiState.warning, extremes) {
         FishingAdvisor.evaluateDay(
             date = date,
             today = today,
@@ -145,7 +151,10 @@ private fun DayDetailPage(
             weather = uiState.weather,
             midWeatherDays = midDays,
             warning = uiState.warning,
-            tideDay = uiState.selectedDateTide
+            tideDay = uiState.selectedDateTide,
+            currentStrength = currentStrength,
+            isEastSea = isEastSea,
+            marine = uiState.marine
         )
     }
 
@@ -182,60 +191,80 @@ private fun DayDetailPage(
     val morningAlarmOn = uiState.feedingAlarms.any { it.key == "${date}_true" }
     val nightAlarmOn = uiState.feedingAlarms.any { it.key == "${date}_false" }
 
-    // 통합 시간축 생성 (단기 + 중기 10일 + 선택일 조석 곡선 매핑)
-    val timelineCols = remember(date, forecasts, midDays, extremes) {
+    val tideByDate = uiState.tideByDate
+
+    // 통합 시간축 생성 (단기 + 중기 10일 + Open-Meteo 파고 + 다일 연속 조석 곡선)
+    val timelineCols = remember(date, forecasts, midDays, extremes, tideByDate, marineMap) {
         val cols = mutableListOf<TimelineCol>()
         val startDate = if (date.isBefore(today)) today else date
         val startBasic = startDate.format(DateTimeFormatter.BASIC_ISO_DATE)
         val shortItems = forecasts.filter { it.dateTime.length >= 10 && it.dateTime.substring(0, 8) >= startBasic }
         var lastShortIso = ""
 
-        // 조석 높이 보간 함수 (선택일 또는 당일 조석 데이터가 있을 때 곡선 높이 계산)
-        fun tideCurveAt(colDate: LocalDate, hour: Int): Pair<Float?, String?> {
-            if (colDate != date || extremes.size < 2) return null to null
-            val pts = extremes.mapNotNull { ex ->
-                val p = ex.time.split(":")
-                if (p.size != 2) null else Triple((p[0].toIntOrNull() ?: 0) * 60 + (p[1].toIntOrNull() ?: 0), ex.levelCm.toFloat(), ex)
+        // 여러 날의 간·만조 시각을 연속 epochMin 타임라인으로 통합
+        val allTidePts = buildList {
+            val merged = LinkedHashMap<String, List<com.mulddae.calendar.data.TideExtreme>>()
+            tideByDate.forEach { (iso, cache) ->
+                if (cache.extremes.isNotEmpty()) merged[iso] = cache.extremes
             }
-            if (pts.size < 2) return null to null
-            val minLv = pts.minOf { it.second }
-            val maxLv = pts.maxOf { it.second }
-            val span = (maxLv - minLv).coerceAtLeast(10f)
-            val targetMin = hour * 60
+            if (extremes.isNotEmpty()) {
+                merged[date.format(DateTimeFormatter.ISO_LOCAL_DATE)] = extremes
+            }
+            merged.toSortedMap().forEach { (iso, exList) ->
+                val d = runCatching { LocalDate.parse(iso, DateTimeFormatter.ISO_LOCAL_DATE) }.getOrNull() ?: return@forEach
+                exList.forEach { ex ->
+                    val p = ex.time.split(":")
+                    if (p.size == 2) {
+                        val hh = p[0].toIntOrNull()?.coerceIn(0, 23) ?: return@forEach
+                        val mm = p[1].toIntOrNull()?.coerceIn(0, 59) ?: return@forEach
+                        val epochMin = LocalDateTime.of(d, LocalTime.of(hh, mm)).atZone(seoul).toEpochSecond() / 60L
+                        add(Triple(epochMin, ex.levelCm.toFloat(), ex))
+                    }
+                }
+            }
+        }.sortedBy { it.first }
 
-            val nearEx = pts.minByOrNull { kotlin.math.abs(it.first - targetMin) }
-            val tag = if (nearEx != null && kotlin.math.abs(nearEx.first - targetMin) <= 45) {
-                "${if (nearEx.third.isHigh) "만" else "간"} ${nearEx.third.time}"
-            } else null
+        val minLv = if (allTidePts.isNotEmpty()) allTidePts.minOf { it.second } else 0f
+        val maxLv = if (allTidePts.isNotEmpty()) allTidePts.maxOf { it.second } else 100f
+        val span = (maxLv - minLv).coerceAtLeast(10f)
 
+        fun tideNormAt(colDate: LocalDate, hour: Int): Float? {
+            if (allTidePts.size < 2) return null
+            val targetMin = LocalDateTime.of(colDate, LocalTime.of(hour.coerceIn(0, 23), 0)).atZone(seoul).toEpochSecond() / 60L
+            val firstT = allTidePts.first().first
+            val lastT = allTidePts.last().first
+            if (targetMin < firstT - 180L || targetMin > lastT + 180L) return null
             val norm = when {
-                targetMin <= pts.first().first -> (pts.first().second - minLv) / span
-                targetMin >= pts.last().first -> (pts.last().second - minLv) / span
+                targetMin <= firstT -> (allTidePts.first().second - minLv) / span
+                targetMin >= lastT -> (allTidePts.last().second - minLv) / span
                 else -> {
-                    val idx = pts.indexOfLast { it.first <= targetMin }.coerceIn(0, pts.lastIndex - 1)
-                    val (t1, v1, _) = pts[idx]
-                    val (t2, v2, _) = pts[idx + 1]
-                    val frac = ((targetMin - t1).toFloat() / (t2 - t1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val idx = allTidePts.indexOfLast { it.first <= targetMin }.coerceIn(0, allTidePts.lastIndex - 1)
+                    val (t1, v1, _) = allTidePts[idx]
+                    val (t2, v2, _) = allTidePts[idx + 1]
+                    val frac = ((targetMin - t1).toFloat() / (t2 - t1).coerceAtLeast(1L)).coerceIn(0f, 1f)
                     val v = v1 + (v2 - v1) * ((1f - cos(PI * frac).toFloat()) / 2f)
                     (v - minLv) / span
                 }
             }
-            return norm.coerceIn(0.05f, 0.95f) to tag
+            return norm.coerceIn(0.05f, 0.95f)
         }
 
         shortItems.forEach { w ->
             val d = LocalDate.parse(w.dateTime.substring(0, 8), DateTimeFormatter.BASIC_ISO_DATE)
             val hr = w.dateTime.substring(8, 10).toIntOrNull() ?: 0
             lastShortIso = d.format(DateTimeFormatter.ISO_LOCAL_DATE)
-            val wav = w.waveHeightM ?: 0.5
+            val mHour = marineMap[w.dateTime]
+            val realWave = mHour?.waveHeightM ?: w.waveHeightM
+            val eastExtra = if (isEastSea) 0.15 else 0.0
+            val effWav = (realWave ?: 0.5) + eastExtra
             val wsd = w.windSpeedMs ?: 4.0
             val (fitLbl, fitClr) = when {
-                wav >= 2.0 || wsd >= 11.0 -> "불가" to OceanColors.SunLight
-                wav <= 0.7 && wsd <= 5.0 -> "최고" to Color(0xFF10B981)
-                wav <= 1.2 && wsd <= 7.5 -> "좋음" to Color(0xFF3B82F6)
+                effWav >= 1.45 || wsd >= 10.5 -> "불가" to OceanColors.SunLight
+                effWav <= 0.50 && wsd <= 5.0 -> "최고" to Color(0xFF10B981)
+                effWav <= 0.80 && wsd <= 7.5 -> "좋음" to Color(0xFF3B82F6)
                 else -> "주의" to Color(0xFFF59E0B)
             }
-            val (normH, exTag) = tideCurveAt(d, hr)
+            val normH = tideNormAt(d, hr)
             cols += TimelineCol(
                 date = d,
                 hour = hr,
@@ -247,12 +276,12 @@ private fun DayDetailPage(
                 skyCode = w.skyCode,
                 ptyCode = w.ptyCode,
                 tempText = w.tempC?.let { String.format("%.0f°", it) } ?: "-",
-                waveText = w.waveHeightM?.let { String.format("%.1fm", it) } ?: "-",
-                isHighWave = wav >= 1.5,
+                waveText = realWave?.let { String.format("%.1fm", it) } ?: "-",
+                isHighWave = effWav >= 0.85,
                 windText = w.windSpeedMs?.let { String.format("%.0fm/s", it) } ?: "-",
                 windDirDeg = w.windDirDeg,
                 tideHeightNorm = normH,
-                extremeTag = exTag
+                extremeTag = null
             )
         }
 
@@ -261,22 +290,36 @@ private fun DayDetailPage(
             m.date >= startIso && (lastShortIso.isBlank() || m.date > lastShortIso)
         }.forEach { m ->
             val d = LocalDate.parse(m.date, DateTimeFormatter.ISO_LOCAL_DATE)
-            val maxW = m.waveMaxM ?: 1.0
+            val dBasic = d.format(DateTimeFormatter.BASIC_ISO_DATE)
+            val hoursRange = when (m.period) {
+                "오전" -> 6..11
+                "오후" -> 12..17
+                else -> 6..17
+            }
+            val marinePeriodMax = hoursRange.mapNotNull { h ->
+                marineMap[dBasic + String.format("%02d00", h)]?.waveHeightM
+            }.maxOrNull()
+            val realMidWave = marinePeriodMax ?: m.waveMaxM
+            val effMidWave = (realMidWave ?: 0.8) + (if (isEastSea) 0.15 else 0.0)
             val (fitLbl, fitClr) = when {
-                maxW >= 2.2 -> "불가" to OceanColors.SunLight
-                maxW <= 1.0 -> "좋음" to Color(0xFF3B82F6)
-                else -> "보통" to Color(0xFFF59E0B)
+                effMidWave >= 1.65 -> "불가" to OceanColors.SunLight
+                effMidWave <= 0.50 -> "최고" to Color(0xFF10B981)
+                effMidWave <= 0.85 -> "좋음" to Color(0xFF3B82F6)
+                else -> "주의" to Color(0xFFF59E0B)
             }
             val waveStr = when {
+                marinePeriodMax != null -> String.format("%.1fm", marinePeriodMax)
                 m.waveMinM != null && m.waveMaxM != null && m.waveMinM != m.waveMaxM ->
                     "${String.format("%.1f", m.waveMinM)}~${String.format("%.1f", m.waveMaxM)}"
                 m.waveMaxM != null -> String.format("%.1fm", m.waveMaxM)
                 else -> "-"
             }
+            val maxW = effMidWave
             val (skyC, ptyC) = parseMidSky(m.skyText)
+            val midHour = if (m.period == "오전") 9 else 15
             cols += TimelineCol(
                 date = d,
-                hour = if (m.period == "오전") 9 else 15,
+                hour = midHour,
                 timeLabel = m.period,
                 isMidTerm = true,
                 isCurrentHour = false,
@@ -289,9 +332,35 @@ private fun DayDetailPage(
                 isHighWave = maxW >= 1.5,
                 windText = "-",
                 windDirDeg = null,
-                tideHeightNorm = null,
+                tideHeightNorm = tideNormAt(d, midHour),
                 extremeTag = null
             )
+        }
+
+        // 각 간·만조를 가장 가까운 단일 열에만 매핑해 중복 라벨 방지
+        if (cols.isNotEmpty() && allTidePts.isNotEmpty()) {
+            val colEpochMins = cols.map { c ->
+                LocalDateTime.of(c.date, LocalTime.of(c.hour.coerceIn(0, 23), 0)).atZone(seoul).toEpochSecond() / 60L
+            }
+            val assignedTags = mutableMapOf<Int, String>()
+            for ((exMin, _, ex) in allTidePts) {
+                var bestIdx = -1
+                var bestDiff = Long.MAX_VALUE
+                colEpochMins.forEachIndexed { idx, cMin ->
+                    val diff = kotlin.math.abs(cMin - exMin)
+                    if (diff < bestDiff) {
+                        bestDiff = diff
+                        bestIdx = idx
+                    }
+                }
+                val maxDiff = if (bestIdx >= 0 && cols[bestIdx].isMidTerm) 180L else 55L
+                if (bestIdx >= 0 && bestDiff <= maxDiff && !assignedTags.containsKey(bestIdx)) {
+                    assignedTags[bestIdx] = "${if (ex.isHigh) "만" else "간"} ${ex.time}"
+                }
+            }
+            assignedTags.forEach { (idx, tag) ->
+                cols[idx] = cols[idx].copy(extremeTag = tag)
+            }
         }
         cols
     }
@@ -370,8 +439,11 @@ private fun DayDetailPage(
                     fontWeight = FontWeight.Bold,
                     color = if (dayEval.isNoGo || warnings.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 )
+                val curBadge = if (uiState.marine?.maxCurrentMs != null && uiState.selectedPoint.currentPref == com.mulddae.calendar.data.PointCurrentPref.AUTO) {
+                    "${currentStrength.label}·최대${String.format("%.2f", uiState.marine.maxCurrentMs)}m/s"
+                } else currentStrength.label
                 Text(
-                    text = "물흐름 ${dayEval.flowPercent}%(${dayEval.flowLabel}) · ${uiState.fishingStyle.label} ${dayEval.scoreFor(uiState.fishingStyle)}점 (${dayEval.breakdownFor(uiState.fishingStyle)})",
+                    text = "물흐름 ${dayEval.flowPercent}%(${dayEval.flowLabel}) · $curBadge · ${uiState.fishingStyle.label} ${dayEval.scoreFor(uiState.fishingStyle)}점 (${dayEval.breakdownFor(uiState.fishingStyle)})",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

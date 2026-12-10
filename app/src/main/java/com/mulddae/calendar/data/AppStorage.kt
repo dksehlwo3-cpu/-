@@ -145,6 +145,16 @@ class AppStorage(private val context: Context) {
         prefs.edit().putString("mid_weather_${cache.regionCode}", json.encodeToString(cache)).apply()
     }
 
+    // ---------- Open-Meteo Marine Cache ----------
+    fun getMarine(pointId: String): MarineCache? {
+        val raw = prefs.getString("marine_cache_${pointId}", null) ?: return null
+        return runCatching { json.decodeFromString<MarineCache>(raw) }.getOrNull()
+    }
+
+    fun saveMarine(cache: MarineCache) {
+        prefs.edit().putString("marine_cache_${cache.pointId}", json.encodeToString(cache)).apply()
+    }
+
     // ---------- Warning Cache ----------
     fun getWarning(): WarningCache? {
         val raw = prefs.getString(KEY_WARNING_CACHE, null) ?: return null

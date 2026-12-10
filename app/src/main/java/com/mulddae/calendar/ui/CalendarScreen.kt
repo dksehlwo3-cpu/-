@@ -86,6 +86,8 @@ fun CalendarScreen(
     }
 
     val mode = uiState.selectedPoint.resolveMulddaeMode(uiState.settings.globalMulddaePref)
+    val currentStrength = uiState.selectedPoint.resolveCurrentStrength(uiState.marine)
+    val isEastSea = uiState.selectedPoint.isEastSea()
     val midDays = uiState.midWeather?.days.orEmpty()
 
     val bestDays = remember(
@@ -94,6 +96,7 @@ fun CalendarScreen(
         uiState.timeWindow,
         uiState.fishingStyle,
         uiState.weather,
+        uiState.marine,
         uiState.midWeather,
         uiState.warning
     ) {
@@ -106,21 +109,26 @@ fun CalendarScreen(
             weather = uiState.weather,
             midWeatherDays = midDays,
             warning = uiState.warning,
-            tideProvider = tideProvider
+            tideProvider = tideProvider,
+            currentStrength = currentStrength,
+            isEastSea = isEastSea,
+            marine = uiState.marine
         )
     }
 
     val pureMonthDays = remember(
         uiState.currentMonth,
         uiState.selectedPoint.id,
-        uiState.fishingStyle
+        uiState.fishingStyle,
+        uiState.marine
     ) {
         FishingAdvisor.bestPureTideDaysForMonth(
             month = uiState.currentMonth,
             today = today,
             mode = mode,
             style = uiState.fishingStyle,
-            tideProvider = tideProvider
+            tideProvider = tideProvider,
+            currentStrength = currentStrength
         )
     }
 
@@ -608,7 +616,10 @@ private fun MonthGrid(
                                 weather = uiState.weather,
                                 midWeatherDays = midDays,
                                 warning = uiState.warning,
-                                tideDay = tideProvider(cellDate)
+                                tideDay = tideProvider(cellDate),
+                                currentStrength = currentStrength,
+                                isEastSea = isEastSea,
+                                marine = uiState.marine
                             )
                         } else null
 

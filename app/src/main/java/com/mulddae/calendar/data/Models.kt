@@ -13,6 +13,20 @@ enum class PointMulddaePref {
 }
 
 @Serializable
+enum class PointCurrentPref(val label: String) {
+    AUTO("자동 판별"),
+    WEAK("약함·내만"),
+    NORMAL("보통"),
+    STRONG("빠름·외해")
+}
+
+enum class CurrentStrength(val label: String) {
+    WEAK("약조류·내만"),
+    NORMAL("보통조류"),
+    STRONG("강조류·외해")
+}
+
+@Serializable
 enum class GlobalMulddaePref {
     POINT_AUTO,
     FORCE_WEST_7,
@@ -29,8 +43,27 @@ data class FishingPoint(
     val stationName: String,
     val nx: Int,
     val ny: Int,
-    val mulddaePref: PointMulddaePref = PointMulddaePref.AUTO
+    val mulddaePref: PointMulddaePref = PointMulddaePref.AUTO,
+    val currentPref: PointCurrentPref = PointCurrentPref.AUTO
 ) {
+    fun resolveCurrentStrength(marine: MarineCache?): CurrentStrength = when (currentPref) {
+        PointCurrentPref.WEAK -> CurrentStrength.WEAK
+        PointCurrentPref.NORMAL -> CurrentStrength.NORMAL
+        PointCurrentPref.STRONG -> CurrentStrength.STRONG
+        PointCurrentPref.AUTO -> {
+            val maxCur = marine?.maxCurrentMs
+            when {
+                maxCur != null && maxCur < 0.30 -> CurrentStrength.WEAK
+                maxCur != null && maxCur <= 0.65 -> CurrentStrength.NORMAL
+                maxCur != null -> CurrentStrength.STRONG
+                name.contains("영일만") || lon >= 129.2 -> CurrentStrength.WEAK
+                name.contains("사량도(남쪽)") || name.contains("홍도") || name.contains("생도") -> CurrentStrength.STRONG
+                else -> CurrentStrength.NORMAL
+            }
+        }
+    }
+
+    fun isEastSea(): Boolean = name.contains("영일만") || lon >= 129.2
     fun resolveMulddaeMode(globalPref: GlobalMulddaePref): MulddaeMode = when (globalPref) {
         GlobalMulddaePref.FORCE_WEST_7 -> MulddaeMode.WEST_7
         GlobalMulddaePref.FORCE_SOUTH_EAST_8 -> MulddaeMode.SOUTH_EAST_8
@@ -57,7 +90,8 @@ data class FishingPoint(
             lat: Double,
             lon: Double,
             stationCodeOverride: String? = null,
-            mulddaePref: PointMulddaePref = PointMulddaePref.AUTO
+            mulddaePref: PointMulddaePref = PointMulddaePref.AUTO,
+            currentPref: PointCurrentPref = PointCurrentPref.AUTO
         ): FishingPoint {
             val station = stationCodeOverride?.let { KhoaStations.findByCode(it) }
                 ?: KhoaStations.findNearest(lat, lon)
@@ -71,7 +105,8 @@ data class FishingPoint(
                 stationName = station.name,
                 nx = grid.nx,
                 ny = grid.ny,
-                mulddaePref = mulddaePref
+                mulddaePref = mulddaePref,
+                currentPref = currentPref
             )
         }
 
@@ -236,4 +271,22 @@ data class CalendarEventItem(
     val startMillis: Long,
     val endMillis: Long,
     val allDay: Boolean
+)
+
+@Serializable
+data class MarineHourly(
+    val dateTime: String, // "yyyyMMddHHmm"
+    val waveHeightM: Double?,
+    val swellHeightM: Double?,
+    val wavePeriodSec: Double?,
+    val currentVelocityMs: Double?
+)
+
+@Serializable
+data class MarineCache(
+    val pointId: String,
+    val hourly: List<MarineHourly>,
+    val maxCurrentMs: Double?,
+    val fetchedAtEpochMs: Long,
+    val lastError: String? = null
 )
