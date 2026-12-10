@@ -125,9 +125,7 @@ object FishingAdvisor {
         val lunar = MulddaeCalculator.toLunar(date)
         val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
         val (flowPct, flowLbl) = waterFlowPercent(mulddae, tideDay)
-        val isWeekendOrHol = date.dayOfWeek == DayOfWeek.SATURDAY ||
-            date.dayOfWeek == DayOfWeek.SUNDAY ||
-            MulddaeCalculator.holiday(date) != null
+
 
         val hasActiveWarning = warning?.warnings?.isNotEmpty() == true &&
             (date == today || date == today.plusDays(1))
@@ -227,16 +225,16 @@ object FishingAdvisor {
                 )
             }
             val waveScore = if (maxWave == null) {
-                14
+                16
             } else when {
-                effWave <= 0.50 -> 24
-                effWave <= 0.70 -> 15
-                effWave <= 0.95 -> 7
+                effWave <= 0.50 -> 28
+                effWave <= 0.70 -> 18
+                effWave <= 0.95 -> 8
                 effWave <= 1.25 -> 2
                 else -> 0
             }
             weatherScore = waveScore + when {
-                maxWind <= 5.0 -> 13
+                maxWind <= 5.0 -> 14
                 maxWind <= 7.5 -> 8
                 else -> 2
             } + (if (hasRain) -8 else 3)
@@ -267,12 +265,12 @@ object FishingAdvisor {
                 )
             }
             weatherScore = when {
-                effWave <= 0.50 -> 34
-                effWave <= 0.75 -> 22
-                effWave <= 1.00 -> 12
+                effWave <= 0.50 -> 40
+                effWave <= 0.75 -> 26
+                effWave <= 1.00 -> 14
                 effWave <= 1.35 -> 4
                 else -> 0
-            } + (if (hasRain) -8 else 4)
+            } + (if (hasRain) -8 else 5)
             reasons += "예상파고 ${String.format("%.1f", maxWave)}m"
         }
 
@@ -285,14 +283,11 @@ object FishingAdvisor {
             if (isDarkMoon) 10 else if (lunar.day in 12..18) 3 else 7
         } else 7
 
-        // 5. 주말·공휴일 (5점)
-        val weekendScore = if (isWeekendOrHol) 5 else 0
+        val boatTotal = (boatTide + weatherScore + turnScore + moonScore).coerceIn(0, 100)
+        val rockTotal = (rockTide + weatherScore + turnScore + moonScore).coerceIn(0, 100)
 
-        val boatTotal = (boatTide + weatherScore + turnScore + moonScore + weekendScore).coerceIn(0, 100)
-        val rockTotal = (rockTide + weatherScore + turnScore + moonScore + weekendScore).coerceIn(0, 100)
-
-        val boatBreak = "물흐름 $boatTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore + 휴일 $weekendScore"
-        val rockBreak = "물흐름 $rockTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore + 휴일 $weekendScore"
+        val boatBreak = "물흐름 $boatTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore"
+        val rockBreak = "물흐름 $rockTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore"
 
         return DayFishingEval(
             date = date,
@@ -341,8 +336,8 @@ object FishingAdvisor {
         }
             .filter { !it.isNoGo && it.confidence != ForecastConfidence.TIDE_ONLY && it.scoreFor(style) >= 60 }
             .sortedWith(
-                compareByDescending<DayFishingEval> { it.confidence == ForecastConfidence.CONFIRMED }
-                    .thenByDescending { it.scoreFor(style) }
+                compareByDescending<DayFishingEval> { it.scoreFor(style) }
+                    .thenByDescending { it.confidence == ForecastConfidence.CONFIRMED }
             )
             .take(3)
     }
