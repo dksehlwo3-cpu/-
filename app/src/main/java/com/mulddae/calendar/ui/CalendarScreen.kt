@@ -697,7 +697,7 @@ private fun MonthTidePlanCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        Text("$sc점", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = scoreColor(sc))
+                        Text("${sc}점", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = scoreColor(sc))
                     }
                 }
             }
