@@ -1,6 +1,8 @@
 package com.mulddae.calendar.domain
 
 import com.mulddae.calendar.data.CurrentStrength
+import com.mulddae.calendar.data.ExtHourly
+import com.mulddae.calendar.data.ExtendedForecastCache
 import com.mulddae.calendar.data.FishingPoint
 import com.mulddae.calendar.data.HourlyWeather
 import com.mulddae.calendar.data.MarineCache
@@ -32,6 +34,17 @@ enum class ForecastConfidence(val label: String) {
     TIDE_ONLY("물때참고")
 }
 
+/** 점수 구성 요소 (UI 막대 표시용) */
+data class ScorePart(val label: String, val value: Int, val max: Int)
+
+enum class DayOutlook(val label: String) {
+    GOOD("좋음"),
+    FAIR("보통"),
+    POOR("애매"),
+    NO_GO("불가"),
+    UNKNOWN("정보부족")
+}
+
 data class DayFishingEval(
     val date: LocalDate,
     val boatScore: Int,
@@ -42,8 +55,28 @@ data class DayFishingEval(
     val isNoGo: Boolean,
     val reason: String,
     val boatBreakdown: String,
-    val rockBreakdown: String
+    val rockBreakdown: String,
+    val boatParts: List<ScorePart> = emptyList(),
+    val rockParts: List<ScorePart> = emptyList(),
+    val lowConfidence: Boolean = false
 ) {
+    fun partsFor(style: FishingStyle): List<ScorePart> = when (style) {
+        FishingStyle.BOAT_RAFT -> boatParts
+        FishingStyle.ROCK_BREAKWATER -> rockParts
+    }
+
+    /** 2주 요약용 등급 */
+    fun outlookFor(style: FishingStyle): DayOutlook {
+        if (isNoGo) return DayOutlook.NO_GO
+        if (confidence == ForecastConfidence.TIDE_ONLY) return DayOutlook.UNKNOWN
+        val sc = scoreFor(style)
+        return when {
+            sc >= 70 -> DayOutlook.GOOD
+            sc >= 55 -> DayOutlook.FAIR
+            else -> DayOutlook.POOR
+        }
+    }
+
     fun scoreFor(style: FishingStyle): Int = when (style) {
         FishingStyle.BOAT_RAFT -> boatScore
         FishingStyle.ROCK_BREAKWATER -> rockScore
@@ -120,7 +153,8 @@ object FishingAdvisor {
         tideDay: TideDayCache?,
         currentStrength: CurrentStrength = CurrentStrength.NORMAL,
         isEastSea: Boolean = false,
-        marine: MarineCache? = null
+        marine: MarineCache? = null,
+        extended: ExtendedForecastCache? = null
     ): DayFishingEval {
         val lunar = MulddaeCalculator.toLunar(date)
         val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
@@ -189,11 +223,13 @@ object FishingAdvisor {
         val nextBasic = date.plusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE)
         val hourlyMatches = selectWindowForecasts(weather?.forecasts.orEmpty(), dateBasic, nextBasic, window)
         val marineMatches = selectWindowMarine(marine?.hourly.orEmpty(), dateBasic, nextBasic, window)
+        val extMatches = selectWindowExt(extended?.hourly.orEmpty(), dateBasic, nextBasic, window)
         val dateIso = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
         val midMatches = midWeatherDays.filter { it.date == dateIso }
 
         var confidence = ForecastConfidence.TIDE_ONLY
         var weatherScore = 22
+        var lowConfidence = false
         val reasons = mutableListOf("${mulddae.name}(물흐름 $flowPct%)")
         val eastPenalty = if (isEastSea) 0.15 else 0.0
 
@@ -241,7 +277,7 @@ object FishingAdvisor {
 
             maxWave?.let { reasons += "파고 ${String.format("%.1f", it)}m" }
             reasons += "풍속 ${maxWind.roundToInt()}m/s"
-        } else if ((midMatches.isNotEmpty() || marineMatches.isNotEmpty()) && !date.isBefore(today)) {
+        } else if ((midMatches.isNotEmpty() || marineMatches.isNotEmpty() || extMatches.isNotEmpty()) && !date.isBefore(today)) {
             confidence = ForecastConfidence.TENTATIVE
             val marineWave = marineMatches.mapNotNull { it.waveHeightM }.maxOrNull()
             val midWave = midMatches.mapNotNull { it.waveMaxM }.maxOrNull()
@@ -249,8 +285,14 @@ object FishingAdvisor {
             val maxPeriod = marineMatches.mapNotNull { it.wavePeriodSec }.maxOrNull() ?: 0.0
             val swellExtra = if (maxPeriod >= 8.0 && maxWave >= 0.6) 0.10 else 0.0
             val effWave = maxWave + eastPenalty + swellExtra
-            val hasRain = midMatches.any { it.skyText.contains("비") || it.skyText.contains("눈") }
-            if (effWave >= 1.65) {
+            // Open-Meteo 시간별 풍속·강수 (4~10일 구간)
+            val extWind = extMatches.mapNotNull { it.windMs }.maxOrNull()
+            val extRain = extMatches.any { (it.precipMm ?: 0.0) >= 1.0 || (it.precipProb ?: 0) >= 60 }
+            val hasRain = extRain || midMatches.any { it.skyText.contains("비") || it.skyText.contains("눈") }
+            val avgSpread = extMatches.mapNotNull { it.windSpreadMs }.takeIf { it.isNotEmpty() }?.average()
+            lowConfidence = avgSpread != null && avgSpread >= 4.0
+            if (effWave >= 1.65 || (extWind != null && extWind >= 11.0)) {
+                val windTxt = extWind?.let { "·풍속 ${it.roundToInt()}m/s" } ?: ""
                 return DayFishingEval(
                     date = date,
                     boatScore = 0,
@@ -259,19 +301,38 @@ object FishingAdvisor {
                     flowLabel = flowLbl,
                     confidence = confidence,
                     isNoGo = true,
-                    reason = "출조불가 (예상 파고 ${String.format("%.1f", maxWave)}m)",
-                    boatBreakdown = "예상 파고 높음",
-                    rockBreakdown = "예상 파고 높음"
+                    reason = "출조불가 (예상 파고 ${String.format("%.1f", maxWave)}m$windTxt)",
+                    boatBreakdown = "예상 기상 악화",
+                    rockBreakdown = "예상 기상 악화",
+                    lowConfidence = lowConfidence
                 )
             }
-            weatherScore = when {
-                effWave <= 0.50 -> 40
-                effWave <= 0.75 -> 26
-                effWave <= 1.00 -> 14
-                effWave <= 1.35 -> 4
-                else -> 0
-            } + (if (hasRain) -8 else 5)
+            weatherScore = if (extWind != null) {
+                val waveScore = when {
+                    effWave <= 0.50 -> 28
+                    effWave <= 0.75 -> 18
+                    effWave <= 1.00 -> 8
+                    effWave <= 1.35 -> 2
+                    else -> 0
+                }
+                val windScore = when {
+                    extWind <= 5.0 -> 14
+                    extWind <= 7.5 -> 8
+                    else -> 2
+                }
+                waveScore + windScore + (if (hasRain) -8 else 3)
+            } else {
+                when {
+                    effWave <= 0.50 -> 40
+                    effWave <= 0.75 -> 26
+                    effWave <= 1.00 -> 14
+                    effWave <= 1.35 -> 4
+                    else -> 0
+                } + (if (hasRain) -8 else 5)
+            }
             reasons += "예상파고 ${String.format("%.1f", maxWave)}m"
+            extWind?.let { reasons += "예상풍속 ${it.roundToInt()}m/s" }
+            if (lowConfidence) reasons += "예보 불확실"
         }
 
         // 3. 물돌이 타이밍 (10점)
@@ -289,6 +350,13 @@ object FishingAdvisor {
         val boatBreak = "물흐름 $boatTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore"
         val rockBreak = "물흐름 $rockTide + 날씨 $weatherScore + 물돌이 $turnScore + 달 $moonScore"
 
+        val weatherPart = ScorePart(
+            if (confidence == ForecastConfidence.TIDE_ONLY) "날씨(미정)" else "날씨",
+            weatherScore.coerceIn(0, 45),
+            45
+        )
+        val tailParts = listOf(ScorePart("물돌이", turnScore, 10), ScorePart("달", moonScore, 10))
+
         return DayFishingEval(
             date = date,
             boatScore = boatTotal,
@@ -299,7 +367,10 @@ object FishingAdvisor {
             isNoGo = false,
             reason = reasons.joinToString(" · "),
             boatBreakdown = boatBreak,
-            rockBreakdown = rockBreak
+            rockBreakdown = rockBreak,
+            boatParts = listOf(ScorePart("물흐름", boatTide, 35), weatherPart) + tailParts,
+            rockParts = listOf(ScorePart("물흐름", rockTide, 35), weatherPart) + tailParts,
+            lowConfidence = lowConfidence
         )
     }
 
@@ -315,7 +386,8 @@ object FishingAdvisor {
         tideProvider: (LocalDate) -> TideDayCache?,
         currentStrength: CurrentStrength = CurrentStrength.NORMAL,
         isEastSea: Boolean = false,
-        marine: MarineCache? = null
+        marine: MarineCache? = null,
+        extended: ExtendedForecastCache? = null
     ): List<DayFishingEval> {
         val startDay = if (month == YearMonth.from(today)) today.dayOfMonth else 1
         return (startDay..month.lengthOfMonth()).map { day ->
@@ -331,7 +403,8 @@ object FishingAdvisor {
                 tideDay = tideProvider(d),
                 currentStrength = currentStrength,
                 isEastSea = isEastSea,
-                marine = marine
+                marine = marine,
+                extended = extended
             )
         }
             .filter { !it.isNoGo && it.confidence != ForecastConfidence.TIDE_ONLY && it.scoreFor(style) >= 60 }
@@ -409,6 +482,24 @@ object FishingAdvisor {
         nextBasic: String,
         window: TimeWindow
     ): List<MarineHourly> {
+        if (hourly.isEmpty()) return emptyList()
+        return hourly.filter { m ->
+            if (m.dateTime.length < 10) return@filter false
+            val d = m.dateTime.substring(0, 8)
+            val h = m.dateTime.substring(8, 10).toIntOrNull() ?: return@filter false
+            when (window) {
+                TimeWindow.DAY -> d == dateBasic && h in 6..17
+                TimeWindow.NIGHT -> (d == dateBasic && h >= 18) || (d == nextBasic && h <= 5)
+            }
+        }
+    }
+
+    private fun selectWindowExt(
+        hourly: List<ExtHourly>,
+        dateBasic: String,
+        nextBasic: String,
+        window: TimeWindow
+    ): List<ExtHourly> {
         if (hourly.isEmpty()) return emptyList()
         return hourly.filter { m ->
             if (m.dateTime.length < 10) return@filter false

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 이하 자동 백업: 암호화된 API 키 저장소는 기기 키스토어에 묶여 있어
+     다른 기기로 복원하면 복호화가 깨지므로 백업에서 제외합니다. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="mulddae_secure_keys.xml" />
+    <exclude domain="sharedpref" path="mulddae_keys_fallback.xml" />
+</full-backup-content>

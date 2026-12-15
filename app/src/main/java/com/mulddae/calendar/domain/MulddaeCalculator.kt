@@ -6,6 +6,7 @@ import com.ibm.icu.util.TimeZone as IcuTimeZone
 import java.time.LocalDate
 import java.time.temporal.WeekFields
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
 
 enum class MulddaeMode(val label: String, val baseLunarDay: Int) {
     WEST_7("서해 (7물때식)", 10),
@@ -67,7 +68,20 @@ object MulddaeCalculator {
      * 물때달력.html의 Intl.DateTimeFormat('en-u-ca-dangi', {timeZone:'Asia/Seoul'})와 동일하게
      * KST 정오(12:00) 시각으로 변환합니다.
      */
+    // ICU DangiCalendar 생성이 무거워 달력 한 화면(42칸 × 여러 번 호출)에서 버벅임이 생기므로
+    // 날짜별 결과를 메모이즈합니다. 음력 변환은 순수 함수라 캐시해도 결과가 바뀌지 않습니다.
+    private val lunarCache = ConcurrentHashMap<LocalDate, LunarDate>()
+    private const val LUNAR_CACHE_LIMIT = 3000
+
     fun toLunar(date: LocalDate): LunarDate {
+        lunarCache[date]?.let { return it }
+        if (lunarCache.size > LUNAR_CACHE_LIMIT) lunarCache.clear()
+        val computed = computeLunar(date)
+        lunarCache[date] = computed
+        return computed
+    }
+
+    private fun computeLunar(date: LocalDate): LunarDate {
         // KST 12:00 = UTC 03:00
         val kstNoonMillis = date.toEpochDay() * 86_400_000L + 3L * 3_600_000L
         val cal = DangiCalendar().apply { timeZone = SEOUL_TZ }

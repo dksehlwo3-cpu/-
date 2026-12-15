@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
@@ -31,23 +32,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mulddae.calendar.data.CalendarEventItem
 import com.mulddae.calendar.data.TideDayCache
+import com.mulddae.calendar.data.UpdateInfo
+import com.mulddae.calendar.domain.CatchAnalysis
 import com.mulddae.calendar.domain.DayFishingEval
+import com.mulddae.calendar.domain.FeedingTimePlanner
 import com.mulddae.calendar.domain.FishingAdvisor
 import com.mulddae.calendar.domain.FishingStyle
+import com.mulddae.calendar.domain.FishingWindow
+import com.mulddae.calendar.domain.FishingWindowFinder
+import com.mulddae.calendar.domain.SunMoonCalculator
 import com.mulddae.calendar.domain.ForecastConfidence
 import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.MulddaeMode
+import com.mulddae.calendar.domain.TideNow
 import com.mulddae.calendar.domain.TideStrengthCategory
 import com.mulddae.calendar.domain.TimeWindow
 import com.mulddae.calendar.widget.WidgetDataHelper
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 
-private val BoatColor = Color(0xFF1D6FA3)
-private val RockColor = Color(0xFFE67E22)
+private val BoatColor = OceanColors.Boat
+private val RockColor = OceanColors.Rock
+
 
 @Composable
 fun CalendarScreen(
@@ -60,7 +70,10 @@ fun CalendarScreen(
     onSetFishingStyle: (FishingStyle) -> Unit,
     tideProvider: (LocalDate) -> TideDayCache?,
     onOpenDayDetail: (LocalDate) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAddTrip: (LocalDate) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
+    onDismissUpdate: () -> Unit = {}
 ) {
     val seoul = ZoneId.of("Asia/Seoul")
     val today = LocalDate.now(seoul)
@@ -68,7 +81,6 @@ fun CalendarScreen(
     val initialPage = 120
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { 241 })
     val scope = rememberCoroutineScope()
-    var showAdvisorCard by remember { mutableStateOf(false) }
     var showPureMonthPlan by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -90,32 +102,6 @@ fun CalendarScreen(
     val isEastSea = uiState.selectedPoint.isEastSea()
     val midDays = uiState.midWeather?.days.orEmpty()
 
-    val bestDays = remember(
-        uiState.currentMonth,
-        uiState.selectedPoint.id,
-        uiState.timeWindow,
-        uiState.fishingStyle,
-        uiState.weather,
-        uiState.marine,
-        uiState.midWeather,
-        uiState.warning
-    ) {
-        FishingAdvisor.bestDaysForMonth(
-            month = uiState.currentMonth,
-            today = today,
-            mode = mode,
-            style = uiState.fishingStyle,
-            window = uiState.timeWindow,
-            weather = uiState.weather,
-            midWeatherDays = midDays,
-            warning = uiState.warning,
-            tideProvider = tideProvider,
-            currentStrength = currentStrength,
-            isEastSea = isEastSea,
-            marine = uiState.marine
-        )
-    }
-
     val pureMonthDays = remember(
         uiState.currentMonth,
         uiState.selectedPoint.id,
@@ -132,9 +118,57 @@ fun CalendarScreen(
         )
     }
 
-    val rankMap = remember(bestDays, pureMonthDays, showPureMonthPlan) {
-        val list = if (showPureMonthPlan) pureMonthDays.take(3) else bestDays
-        list.mapIndexed { idx, ev -> ev.date to (idx + 1) }.toMap()
+    // 오늘부터 14일 전망 (월 경계와 무관)
+    val outlook = remember(
+        uiState.selectedPoint.id,
+        uiState.timeWindow,
+        uiState.weather,
+        uiState.marine,
+        uiState.midWeather,
+        uiState.warning,
+        uiState.extended,
+        uiState.tideByDate
+    ) {
+        (0L..13L).map { i ->
+            val d = today.plusDays(i)
+            FishingAdvisor.evaluateDay(
+                date = d,
+                today = today,
+                mode = mode,
+                window = uiState.timeWindow,
+                weather = uiState.weather,
+                midWeatherDays = midDays,
+                warning = uiState.warning,
+                tideDay = tideProvider(d),
+                currentStrength = currentStrength,
+                isEastSea = isEastSea,
+                marine = uiState.marine,
+                extended = uiState.extended
+            )
+        }
+    }
+
+    // 내 조과 기록 기반 가산점 (같은 포인트·방식에서 잘 잡았던 물때와 비슷하면 +2~8)
+    val personal: Map<LocalDate, Pair<Int, String?>> = remember(outlook, uiState.catchLogs, uiState.fishingStyle, uiState.selectedPoint.id) {
+        outlook.associate { ev ->
+            val idx = MulddaeCalculator.mulddae(ev.date, mode).index
+            ev.date to CatchAnalysis.personalBonus(
+                uiState.catchLogs, uiState.selectedPoint.id, uiState.selectedPoint.name, uiState.fishingStyle, idx
+            )
+        }
+    }
+    // 선택한 조건(선상/갯바위 × 주간/야간)으로 14일 순위
+    val ranking = remember(outlook, uiState.fishingStyle, personal) {
+        outlook
+            .filter { !it.isNoGo && it.confidence != ForecastConfidence.TIDE_ONLY }
+            .sortedWith(
+                compareByDescending<DayFishingEval> { it.scoreFor(uiState.fishingStyle) + (personal[it.date]?.first ?: 0) }
+                    .thenBy { it.date }
+            )
+            .take(7)
+    }
+    val rankMap = remember(ranking) {
+        ranking.take(3).mapIndexed { idx, ev -> ev.date to (idx + 1) }.toMap()
     }
 
     Column(
@@ -142,7 +176,8 @@ fun CalendarScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -163,6 +198,9 @@ fun CalendarScreen(
                     )
                 }
             }
+            IconButton(onClick = { onAddTrip(uiState.selectedDate) }) {
+                Icon(Icons.Default.Add, contentDescription = "일정 추가")
+            }
             IconButton(onClick = onSyncNow, enabled = !uiState.isSyncing) {
                 if (uiState.isSyncing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -172,29 +210,37 @@ fun CalendarScreen(
             }
         }
 
-        TodaySummaryCard(
+        uiState.updateInfo?.let { info ->
+            UpdateBanner(info = info, onOpen = { onOpenUrl(info.apkUrl ?: info.pageUrl) }, onDismiss = onDismissUpdate)
+        }
+
+        HeroCard(
             uiState = uiState,
             today = today,
             mode = mode,
+            todayEval = outlook.firstOrNull(),
             onClick = { onOpenDayDetail(today) }
         )
 
-        Spacer(Modifier.height(6.dp))
-
-        BestFishingAdvisorCard(
+        RecommendationCard(
             uiState = uiState,
-            bestDays = bestDays,
-            pureMonthDays = pureMonthDays,
-            showPureMonthPlan = showPureMonthPlan,
-            onTogglePureMonth = { showPureMonthPlan = it },
-            expanded = showAdvisorCard,
-            onToggleExpand = { showAdvisorCard = !showAdvisorCard },
+            today = today,
+            outlook = outlook,
+            ranking = ranking,
+            personal = personal,
             onSetTimeWindow = onSetTimeWindow,
             onSetFishingStyle = onSetFishingStyle,
-            onOpenDay = onOpenDayDetail
+            onOpenDay = onOpenDayDetail,
+            tideProvider = tideProvider
         )
 
-        Spacer(Modifier.height(6.dp))
+        MonthTidePlanCard(
+            uiState = uiState,
+            days = pureMonthDays,
+            expanded = showPureMonthPlan,
+            onToggle = { showPureMonthPlan = !showPureMonthPlan },
+            onOpenDay = onOpenDayDetail
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -204,8 +250,7 @@ fun CalendarScreen(
             Column {
                 Text(
                     text = "${uiState.currentMonth.year}년 ${uiState.currentMonth.monthValue}월",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleLarge
                 )
                 Text(
                     text = "${uiState.selectedPoint.name} (${uiState.selectedPoint.stationName}) · ${mode.label}",
@@ -240,13 +285,11 @@ fun CalendarScreen(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp)
+                .height(460.dp)
         ) { page ->
             val month = baseMonth.plusMonths((page - initialPage).toLong())
             MonthGrid(
@@ -271,177 +314,304 @@ fun CalendarScreen(
                 text = msg,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
             )
         }
     }
 }
 
 @Composable
-private fun BestFishingAdvisorCard(
-    uiState: MainUiState,
-    bestDays: List<DayFishingEval>,
-    pureMonthDays: List<DayFishingEval>,
-    showPureMonthPlan: Boolean,
-    onTogglePureMonth: (Boolean) -> Unit,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onSetTimeWindow: (TimeWindow) -> Unit,
-    onSetFishingStyle: (FishingStyle) -> Unit,
-    onOpenDay: (LocalDate) -> Unit
-) {
-    val guide = FishingAdvisor.seasonalGuide(
-        month = uiState.currentMonth.monthValue,
-        point = uiState.selectedPoint,
-        window = uiState.timeWindow
-    )
-    val wtemTip = FishingAdvisor.waterTempSpeciesTip(
-        waterTempC = uiState.waterTemp?.waterTempC,
-        month = uiState.currentMonth.monthValue
-    )
-    val styleColor = if (uiState.fishingStyle == FishingStyle.BOAT_RAFT) BoatColor else RockColor
-
+private fun UpdateBanner(info: UpdateInfo, onOpen: () -> Unit, onDismiss: () -> Unit) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val top1 = (if (showPureMonthPlan) pureMonthDays else bestDays).firstOrNull()
-                val top1Text = if (!expanded && top1 != null) {
-                    " · 🥇${top1.date.monthValue}/${top1.date.dayOfMonth}(${top1.scoreFor(uiState.fishingStyle)}점)"
-                } else ""
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("새 버전이 있어요 (빌드 ${info.buildNumber})", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "${uiState.currentMonth.monthValue}월 추천 · ${uiState.fishingStyle.label}$top1Text",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    "받아서 설치하면 데이터는 그대로 유지됩니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            }
+            TextButton(onClick = onDismiss) { Text("나중에") }
+            Button(onClick = onOpen, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("받기") }
+        }
+    }
+}
+
+@Composable
+private fun HeroCard(
+    uiState: MainUiState,
+    today: LocalDate,
+    mode: MulddaeMode,
+    todayEval: DayFishingEval?,
+    onClick: () -> Unit
+) {
+    val lunar = MulddaeCalculator.toLunar(today)
+    val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
+    val moon = MulddaeCalculator.moonPhaseEmoji(lunar.day)
+    val tideText = WidgetDataHelper.formatTideSummary(uiState.todayTide)
+    val nowKst = LocalDateTime.now(ZoneId.of("Asia/Seoul"))
+    val nextTide = TideNow.next(uiState.todayTide, uiState.tideByDate[today.plusDays(1).toString()], nowKst)
+    val nextTideText = nextTide?.let { n ->
+        val t = FeedingTimePlanner.parseLocalTime(n.extreme.time)
+        val until = t?.let { TideNow.untilLabel(it, nowKst, n.isTomorrow) }
+        if (until != null) "${n.label()} · $until" else n.label()
+    }
+    val current = WidgetDataHelper.currentWeatherForNow(uiState.weather)
+    val warnings = uiState.warning?.warnings.orEmpty()
+    val prelim = uiState.warning?.preliminary.orEmpty()
+    val white = Color.White
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .background(heroBrush())
+            .clickable(onClick = onClick)
+            .padding(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (expanded) "접기" else "펼치기",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "📍 ${uiState.selectedPoint.name}",
+                        color = white,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = "${uiState.selectedPoint.stationName} 관측소 · ${mode.label}",
+                        color = white.copy(alpha = 0.65f),
+                        fontSize = 11.sp
                     )
+                }
+                Text(
+                    text = "${today.monthValue}/${today.dayOfMonth} (${weekdayKo(today.dayOfWeek.value)}) · ${MulddaeCalculator.isoWeek(today)}주차",
+                    color = white.copy(alpha = 0.7f),
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = moon, fontSize = 40.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = mulddae.name, color = white, style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        text = "${lunar.fullLabel()} · ${MulddaeCalculator.moonName(lunar.day)}",
+                        color = white.copy(alpha = 0.75f),
+                        fontSize = 12.sp
+                    )
+                }
+                if (todayEval != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val sc = todayEval.scoreFor(uiState.fishingStyle)
+                        ScoreRing(
+                            score = if (todayEval.isNoGo) 0 else sc,
+                            color = scoreColor(sc, todayEval.isNoGo),
+                            diameter = 54.dp,
+                            trackColor = white.copy(alpha = 0.18f),
+                            textColor = white
+                        )
+                        Text(
+                            text = if (todayEval.isNoGo) "출조불가" else "오늘 점수",
+                            color = white.copy(alpha = 0.75f),
+                            fontSize = 10.sp
+                        )
+                    }
                 }
             }
 
-            if (expanded) {
-                Spacer(Modifier.height(4.dp))
-                Row(
+            if (nextTideText != null) {
+                Text(text = "⏱ $nextTideText", color = white, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(text = tideText, color = white.copy(alpha = 0.75f), fontSize = 12.sp)
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (current != null) {
+                    current.waveHeightM?.let { HeroPill("🌊 파고 ${String.format("%.1f", it)}m") }
+                    current.windSpeedMs?.let { HeroPill("💨 ${current.windDirText()} ${it.toInt()}m/s") }
+                    HeroPill("☁ ${current.skyText()}")
+                    current.tempC?.let { HeroPill("🌡 ${it.toInt()}°") }
+                } else {
+                    HeroPill("날씨 정보 없음 · 새로고침")
+                }
+                uiState.waterTemp?.waterTempC?.let { HeroPill("💧 수온 ${String.format("%.1f", it)}°") }
+            }
+
+            if (warnings.isNotEmpty()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OceanColors.NoGo.copy(alpha = 0.9f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    FilterChip(
-                        selected = !showPureMonthPlan,
-                        onClick = { onTogglePureMonth(false) },
-                        label = { Text("단기·중기 종합 TOP3", fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = showPureMonthPlan,
-                        onClick = { onTogglePureMonth(true) },
-                        label = { Text("한달 순수 물흐름", fontSize = 11.sp) }
-                    )
-                    TimeWindow.entries.forEach { w ->
-                        FilterChip(
-                            selected = uiState.timeWindow == w,
-                            onClick = { onSetTimeWindow(w) },
-                            label = { Text(w.label, fontSize = 11.sp) }
-                        )
-                    }
-                    FishingStyle.entries.forEach { st ->
-                        val c = if (st == FishingStyle.BOAT_RAFT) BoatColor else RockColor
-                        FilterChip(
-                            selected = uiState.fishingStyle == st,
-                            onClick = { onSetFishingStyle(st) },
-                            label = { Text(st.label, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = c.copy(alpha = 0.18f),
-                                selectedLabelColor = c
-                            )
-                        )
-                    }
+                    Text("⚠ 특보 발효: ${warnings.joinToString(", ")}", color = white, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+            }
+            if (prelim.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OceanColors.Poor.copy(alpha = 0.9f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("🔔 예비특보: ${prelim.joinToString(" / ")}", color = Color(0xFF1F1300), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun RecommendationCard(
+    uiState: MainUiState,
+    today: LocalDate,
+    outlook: List<DayFishingEval>,
+    ranking: List<DayFishingEval>,
+    personal: Map<LocalDate, Pair<Int, String?>>,
+    onSetTimeWindow: (TimeWindow) -> Unit,
+    onSetFishingStyle: (FishingStyle) -> Unit,
+    onOpenDay: (LocalDate) -> Unit,
+    tideProvider: (LocalDate) -> TideDayCache?
+) {
+    val style = uiState.fishingStyle
+    val styleColor = if (style == FishingStyle.BOAT_RAFT) BoatColor else RockColor
+    val guide = FishingAdvisor.seasonalGuide(today.monthValue, uiState.selectedPoint, uiState.timeWindow)
+    val wtemTip = FishingAdvisor.waterTempSpeciesTip(uiState.waterTemp?.waterTempC, today.monthValue)
+
+    // 순위에 든 날마다 '그날의 추천 시간대'
+    val windows: Map<LocalDate, FishingWindow?> = remember(ranking, uiState.weather, uiState.marine, uiState.extended, uiState.timeWindow) {
+        val pt = uiState.selectedPoint
+        ranking.associate { ev ->
+            val lunarDay = MulddaeCalculator.toLunar(ev.date).day
+            val sun = SunMoonCalculator.calculate(ev.date, pt.lat, pt.lon, lunarDay)
+            val cond = FishingWindowFinder.conditionsFor(ev.date, uiState.weather, uiState.marine, uiState.extended)
+            ev.date to FishingWindowFinder.best(
+                tideProvider(ev.date)?.extremes.orEmpty(), sun.sunrise, sun.sunset, uiState.timeWindow, cond
+            )
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle(title = "출조 추천", trailing = "앞으로 2주 · ${uiState.selectedPoint.name}")
+
+            SegmentedToggle(
+                options = listOf("🚤 선상·좌대", "🪨 갯바위·방파제"),
+                selectedIndex = if (style == FishingStyle.BOAT_RAFT) 0 else 1,
+                onSelect = { onSetFishingStyle(if (it == 0) FishingStyle.BOAT_RAFT else FishingStyle.ROCK_BREAKWATER) },
+                accent = styleColor
+            )
+            SegmentedToggle(
+                options = listOf("☀️ 주간", "🌙 야간"),
+                selectedIndex = if (uiState.timeWindow == TimeWindow.DAY) 0 else 1,
+                onSelect = { onSetTimeWindow(if (it == 0) TimeWindow.DAY else TimeWindow.NIGHT) }
+            )
+
+            if (ranking.isEmpty()) {
                 Text(
-                    text = "$guide\n$wtemTip",
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 3.dp)
+                    text = "예보가 있는 기간 중 출조 가능한 날이 없거나, 아직 예보가 없습니다. 새로고침 후 다시 확인하세요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
                 )
-
-                val displayList = if (showPureMonthPlan) pureMonthDays else bestDays
-                if (displayList.isEmpty()) {
-                    Text(
-                        text = "예보된 기간 내 추천일이 없거나 기상특보·악천후가 예정되어 있습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        displayList.forEachIndexed { idx, eval ->
-                            val medal = when (idx) {
-                                0 -> "🥇"
-                                1 -> "🥈"
-                                2 -> "🥉"
-                                else -> "•"
-                            }
-                            val isConfirmed = eval.confidence == ForecastConfidence.CONFIRMED
-                            val bgAlpha = if (isConfirmed || showPureMonthPlan) 0.18f else 0.08f
-                            val wd = listOf("월", "화", "수", "목", "금", "토", "일")[eval.date.dayOfWeek.value - 1]
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(styleColor.copy(alpha = bgAlpha))
-                                    .border(1.dp, styleColor.copy(alpha = if (isConfirmed) 1f else 0.45f), RoundedCornerShape(10.dp))
-                                    .clickable { onOpenDay(eval.date) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "$medal ${eval.date.monthValue}/${eval.date.dayOfMonth}($wd) · ${eval.scoreFor(uiState.fishingStyle)}점",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = styleColor
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ranking.forEachIndexed { idx, eval ->
+                        val sc = eval.scoreFor(style)
+                        val win = windows[eval.date]
+                        val dDay = java.time.temporal.ChronoUnit.DAYS.between(today, eval.date)
+                        val dLabel = when (dDay) {
+                            0L -> "오늘"
+                            1L -> "내일"
+                            else -> "D-$dDay"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (idx < 3) styleColor.copy(alpha = 0.08f) else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (idx < 3) styleColor.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
+                                    RoundedCornerShape(12.dp)
                                 )
-                                Text(
-                                    text = if (showPureMonthPlan) {
-                                        "물흐름 ${eval.flowPercent}%(${eval.flowLabel})"
-                                    } else {
-                                        "${eval.confidence.label} · ${eval.reason}"
-                                    },
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                                if (!showPureMonthPlan) {
+                                .clickable { onOpenDay(eval.date) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (idx) {
+                                    0 -> "🥇"
+                                    1 -> "🥈"
+                                    2 -> "🥉"
+                                    else -> "${idx + 1}"
+                                },
+                                fontSize = if (idx < 3) 20.sp else 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.width(28.dp)
+                            )
+                            ScoreRing(score = sc, color = scoreColor(sc), diameter = 42.dp, strokeWidth = 4.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = eval.breakdownFor(uiState.fishingStyle),
-                                        fontSize = 9.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
+                                        text = "${eval.date.monthValue}/${eval.date.dayOfMonth}(${weekdayKo(eval.date.dayOfWeek.value)})",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(dLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (win != null) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("⭐ ${win.label()}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = styleColor)
+                                    }
+                                }
+                                Text(
+                                    text = "${eval.confidence.label} · ${eval.reason}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                win?.takeIf { it.reasons.isNotEmpty() }?.let {
+                                    Text(
+                                        text = it.reasons.joinToString(" · "),
+                                        fontSize = 10.sp,
+                                        color = styleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                personal[eval.date]?.takeIf { it.first > 0 }?.let { (b, why) ->
+                                    Text(
+                                        text = "📒 +$b ${why ?: "내 조과 기록"}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = OceanColors.Good,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -449,61 +619,88 @@ private fun BestFishingAdvisorCard(
                     }
                 }
             }
+
+            Text("2주 전망", style = MaterialTheme.typography.labelMedium)
+            OutlookStrip(evals = outlook, style = style, onClick = { ev -> onOpenDay(ev.date) })
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LegendDot(OceanColors.Good, "좋음")
+                LegendDot(OceanColors.Fair, "보통")
+                LegendDot(OceanColors.Poor, "애매")
+                LegendDot(OceanColors.NoGo, "불가")
+                LegendDot(OceanColors.Unknown, "정보부족")
+            }
+            Text(
+                text = "$guide\n$wtemTip",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
 
+/** 날씨와 무관하게 이번 달 물때(물흐름)만으로 본 계획용 목록 */
 @Composable
-private fun TodaySummaryCard(
+private fun MonthTidePlanCard(
     uiState: MainUiState,
-    today: LocalDate,
-    mode: MulddaeMode,
-    onClick: () -> Unit
+    days: List<DayFishingEval>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onOpenDay: (LocalDate) -> Unit
 ) {
-    val lunar = MulddaeCalculator.toLunar(today)
-    val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
-    val moon = MulddaeCalculator.moonPhaseEmoji(lunar.day)
-    val tideText = WidgetDataHelper.formatTideSummary(uiState.todayTide)
-    val currentWeather = WidgetDataHelper.currentWeatherForNow(uiState.weather)
-    val warnings = uiState.warning?.warnings ?: emptyList()
-    val weatherText = WidgetDataHelper.formatWeatherSummary(currentWeather, warnings, uiState.waterTemp)
-
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp)
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "오늘 ${mulddae.name} $moon · ${lunar.fullLabel()}",
+                    text = "${uiState.currentMonth.monthValue}월 물때 계획 (날씨 제외)",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = "${MulddaeCalculator.isoWeek(today)}주차",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "접기" else "펼치기",
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = tideText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = weatherText,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (warnings.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-            )
+            if (expanded) {
+                Spacer(Modifier.height(6.dp))
+                if (days.isEmpty()) {
+                    Text("남은 날이 없습니다.", style = MaterialTheme.typography.bodySmall)
+                }
+                days.forEach { ev ->
+                    val sc = ev.scoreFor(uiState.fishingStyle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenDay(ev.date) }
+                            .padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${ev.date.monthValue}/${ev.date.dayOfMonth}(${weekdayKo(ev.date.dayOfWeek.value)})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(78.dp)
+                        )
+                        Text(
+                            text = "물흐름 ${ev.flowPercent}% (${ev.flowLabel})",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("$sc점", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = scoreColor(sc))
+                    }
+                }
+            }
         }
     }
 }
@@ -529,6 +726,8 @@ private fun MonthGrid(
     val midDays = uiState.midWeather?.days.orEmpty()
     val currentStrength = uiState.selectedPoint.resolveCurrentStrength(uiState.marine)
     val isEastSea = uiState.selectedPoint.isEastSea()
+    val sunC = sundayColor()
+    val satC = saturdayColor()
 
     Card(
         modifier = Modifier.fillMaxSize(),
@@ -556,8 +755,8 @@ private fun MonthGrid(
                 }
                 labels.forEach { lbl ->
                     val c = when (lbl) {
-                        "일" -> OceanColors.SunLight
-                        "토" -> OceanColors.SatLight
+                        "일" -> sunC
+                        "토" -> satC
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(
@@ -621,14 +820,15 @@ private fun MonthGrid(
                                 tideDay = tideProvider(cellDate),
                                 currentStrength = currentStrength,
                                 isEastSea = isEastSea,
-                                marine = uiState.marine
+                                marine = uiState.marine,
+                                extended = uiState.extended
                             )
                         } else null
 
                         val dateColor = when {
                             isToday -> MaterialTheme.colorScheme.onPrimary
-                            hol != null || cellDate.dayOfWeek == DayOfWeek.SUNDAY -> OceanColors.SunLight
-                            cellDate.dayOfWeek == DayOfWeek.SATURDAY -> OceanColors.SatLight
+                            hol != null || cellDate.dayOfWeek == DayOfWeek.SUNDAY -> sunC
+                            cellDate.dayOfWeek == DayOfWeek.SATURDAY -> satC
                             else -> MaterialTheme.colorScheme.onSurface
                         }
 
@@ -684,7 +884,7 @@ private fun MonthGrid(
                                             text = "불가",
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = OceanColors.SunLight
+                                            color = sunC
                                         )
                                     } else if (rank != null) {
                                         val medal = when (rank) {
@@ -707,7 +907,7 @@ private fun MonthGrid(
                                 Text(
                                     text = hol,
                                     fontSize = 8.sp,
-                                    color = OceanColors.SunLight,
+                                    color = sunC,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -759,10 +959,22 @@ private fun MonthGrid(
                                         .padding(horizontal = 3.dp, vertical = 1.dp),
                                     maxLines = 1
                                 )
-                                Text(
-                                    text = MulddaeCalculator.moonPhaseEmoji(lunar.day),
-                                    fontSize = 10.sp
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // 예보가 있는 날은 출조 등급 색 점 (초록 좋음 · 파랑 보통 · 주황 애매 · 빨강 불가)
+                                    if (eval != null && eval.confidence != ForecastConfidence.TIDE_ONLY) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(outlookColor(eval.outlookFor(uiState.fishingStyle)))
+                                        )
+                                        Spacer(Modifier.width(2.dp))
+                                    }
+                                    Text(
+                                        text = MulddaeCalculator.moonPhaseEmoji(lunar.day),
+                                        fontSize = 10.sp
+                                    )
+                                }
                             }
                         }
                     }

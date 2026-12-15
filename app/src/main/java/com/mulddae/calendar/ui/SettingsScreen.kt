@@ -1,6 +1,7 @@
 package com.mulddae.calendar.ui
 
 import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.time.ZoneId
+import com.mulddae.calendar.BuildConfig
 import com.mulddae.calendar.data.AppSettings
 import com.mulddae.calendar.data.GlobalMulddaePref
 
@@ -25,7 +29,11 @@ fun SettingsScreen(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSyncNow: () -> Unit,
     onPermissionResult: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExportBackup: (Uri) -> Unit = {},
+    onImportBackup: (Uri) -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
+    onOpenUrl: (String) -> Unit = {}
 ) {
     var khoaKey by remember(uiState.khoaKey) { mutableStateOf(uiState.khoaKey) }
     var weatherKey by remember(uiState.kmaWeatherKey) { mutableStateOf(uiState.kmaWeatherKey) }
@@ -37,6 +45,18 @@ fun SettingsScreen(
     ) { _ ->
         onPermissionResult()
     }
+    val calendarWriteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        onPermissionResult()
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) onExportBackup(uri) }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportBackup(uri) }
+    var confirmImport by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -243,5 +263,126 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 출조 일정 저장 위치 (쓰기)
+        Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("출조 일정 저장 위치", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (!uiState.hasCalendarWritePermission) {
+                    Text(
+                        text = "위젯 + 버튼·상세 화면에서 출조 일정을 바로 저장하려면 캘린더 쓰기 권한이 필요합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = {
+                        calendarWriteLauncher.launch(
+                            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                        )
+                    }) { Text("캘린더 쓰기 권한 허용") }
+                } else {
+                    val writable = uiState.deviceCalendars.filter { it.writable }
+                    if (writable.isEmpty()) {
+                        Text(
+                            text = "쓰기 가능한 캘린더가 없습니다. 삼성 캘린더 앱에서 계정을 확인하세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    writable.forEach { cal ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = uiState.writeCalendar?.id == cal.id,
+                                onClick = { onUpdateSettings { it.copy(writeCalendarId = cal.id) } }
+                            )
+                            Column {
+                                Text(
+                                    text = cal.displayName + if (cal.isSamsung) " (삼성)" else "",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (cal.accountName.isNotBlank()) {
+                                    Text(
+                                        cal.accountName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 백업·복원
+        Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("백업·복원", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "포인트·설정·피딩 알림을 파일 하나로 저장합니다. API 키는 보안상 제외되니 복원 후 다시 입력하세요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+                            exportLauncher.launch("mulddae-backup-$today.json")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("백업 파일 만들기") }
+                    OutlinedButton(
+                        onClick = { confirmImport = true },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("백업에서 복원") }
+                }
+            }
+        }
+
+        // 앱 정보·업데이트
+        Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("앱 정보", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "버전 ${BuildConfig.VERSION_NAME} (빌드 ${BuildConfig.VERSION_CODE - 100})",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                uiState.updateInfo?.let { info ->
+                    Button(
+                        onClick = { onOpenUrl(info.apkUrl ?: info.pageUrl) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("새 버전 받기 (빌드 ${info.buildNumber})") }
+                }
+                OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
+                    Text("업데이트 확인")
+                }
+            }
+        }
+    }
+
+    if (confirmImport) {
+        AlertDialog(
+            onDismissRequest = { confirmImport = false },
+            title = { Text("백업에서 복원") },
+            text = { Text("현재 포인트·설정·피딩 알림이 백업 파일 내용으로 바뀝니다. 계속할까요?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmImport = false
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                }) { Text("파일 선택") }
+            },
+            dismissButton = { TextButton(onClick = { confirmImport = false }) { Text("취소") } }
+        )
     }
 }

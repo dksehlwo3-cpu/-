@@ -25,8 +25,8 @@ object WidgetDataHelper {
         if (cache == null || cache.forecasts.isEmpty()) return null
         val nowStr = LocalDateTime.now(seoulZone)
             .format(DateTimeFormatter.ofPattern("yyyyMMddHH")) + "00"
+        // 예보 범위를 모두 지난 오래된 캐시는 '현재 날씨'로 보여주지 않음 (며칠 전 값 오표시 방지)
         return cache.forecasts.firstOrNull { it.dateTime >= nowStr }
-            ?: cache.forecasts.lastOrNull()
     }
 
     fun formatTideSummary(tideDay: TideDayCache?): String {
@@ -127,6 +127,18 @@ class RefreshWidgetAction : ActionCallback {
         SyncWorker.triggerImmediate(context)
         LargeCalendarWidget().updateAll(context)
         SmallSummaryWidget().updateAll(context)
+    }
+}
+
+class CurrentMonthAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val storage = AppStorage(context)
+        storage.saveSettings(storage.getSettings().copy(widgetDisplayMonth = ""))
+        LargeCalendarWidget().updateAll(context)
     }
 }
 

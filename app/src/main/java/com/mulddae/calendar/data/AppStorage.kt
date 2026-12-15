@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.mulddae.calendar.domain.CacheMaintenance
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -155,6 +157,16 @@ class AppStorage(private val context: Context) {
         prefs.edit().putString("marine_cache_${cache.pointId}", json.encodeToString(cache)).apply()
     }
 
+    // ---------- Open-Meteo Extended (10일 시간별) ----------
+    fun getExtended(pointId: String): ExtendedForecastCache? {
+        val raw = prefs.getString("ext_forecast_${pointId}", null) ?: return null
+        return runCatching { json.decodeFromString<ExtendedForecastCache>(raw) }.getOrNull()
+    }
+
+    fun saveExtended(cache: ExtendedForecastCache) {
+        prefs.edit().putString("ext_forecast_${cache.pointId}", json.encodeToString(cache)).apply()
+    }
+
     // ---------- Warning Cache ----------
     fun getWarning(): WarningCache? {
         val raw = prefs.getString(KEY_WARNING_CACHE, null) ?: return null
@@ -163,6 +175,50 @@ class AppStorage(private val context: Context) {
 
     fun saveWarning(cache: WarningCache) {
         prefs.edit().putString(KEY_WARNING_CACHE, json.encodeToString(cache)).apply()
+    }
+
+    // ---------- 조과 일지 ----------
+    fun getCatchLogs(): List<CatchLog> {
+        val raw = prefs.getString(KEY_CATCH_LOGS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<CatchLog>>(raw) }.getOrDefault(emptyList())
+            .sortedByDescending { it.epochMs }
+    }
+
+    fun saveCatchLogs(list: List<CatchLog>) {
+        prefs.edit().putString(KEY_CATCH_LOGS, json.encodeToString(list)).apply()
+    }
+
+    // ---------- 디퍼 스캔 (측정점이 많아 파일로 저장) ----------
+    private val deeperDir: File
+        get() = File(context.filesDir, "deeper").apply { mkdirs() }
+
+    fun getDeeperScans(): List<DeeperScan> =
+        deeperDir.listFiles()
+            ?.filter { it.name.endsWith(".json") }
+            ?.mapNotNull { f -> runCatching { json.decodeFromString<DeeperScan>(f.readText()) }.getOrNull() }
+            ?.sortedByDescending { it.importedAtEpochMs }
+            ?: emptyList()
+
+    fun saveDeeperScan(scan: DeeperScan) {
+        File(deeperDir, "${scan.id}.json").writeText(json.encodeToString(scan))
+    }
+
+    fun deleteDeeperScan(id: String) {
+        File(deeperDir, "$id.json").delete()
+    }
+
+    // ---------- Maintenance ----------
+    /**
+     * 오래된 조석 캐시(기본 40일 이전)를 지웁니다. 반환값은 삭제한 키 개수.
+     * 앞으로의 조석 예보와 최근 기록은 그대로 두므로 오프라인 사용에는 영향이 없습니다.
+     */
+    fun pruneOldCaches(today: LocalDate): Int {
+        val stale = CacheMaintenance.staleTideKeys(prefs.all.keys, today)
+        if (stale.isEmpty()) return 0
+        val editor = prefs.edit()
+        stale.forEach { editor.remove(it) }
+        editor.apply()
+        return stale.size
     }
 
     companion object {
@@ -174,5 +230,6 @@ class AppStorage(private val context: Context) {
         private const val KEY_WARNING_CACHE = "warning_cache_v1"
         private const val KEY_LAST_SYNC = "last_sync_epoch_ms"
         private const val KEY_FEEDING_ALARMS = "feeding_alarms_v1"
+        private const val KEY_CATCH_LOGS = "catch_logs_v1"
     }
 }

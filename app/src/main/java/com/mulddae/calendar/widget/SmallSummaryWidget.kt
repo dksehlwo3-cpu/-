@@ -31,7 +31,9 @@ import androidx.glance.text.TextStyle
 import com.mulddae.calendar.MainActivity
 import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.domain.MulddaeCalculator
+import com.mulddae.calendar.domain.TideNow
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 
 class SmallSummaryWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -57,8 +59,15 @@ class SmallSummaryWidget : GlanceAppWidget() {
         val currentWeather = WidgetDataHelper.currentWeatherForNow(weatherCache)
         val warnings = storage.getWarning()?.warnings ?: emptyList()
 
-        val firstLow = tideToday?.extremes?.firstOrNull { !it.isHigh }?.time
-        val tideShort = if (firstLow != null) "간조 $firstLow" else "조석 미수신"
+        // 커버 화면에서는 "지금 기준 다음 물때"가 가장 쓸모 있으므로 다음 간·만조를 표시
+        val now = LocalDateTime.now(ZoneId.of("Asia/Seoul"))
+        val tideTomorrow = storage.getTideDay(point.stationCode, today.plusDays(1))
+        val next = TideNow.next(tideToday, tideTomorrow, now)
+        val tideShort = when {
+            next != null -> next.shortLabel()
+            tideToday == null -> "조석 미수신"
+            else -> "오늘 물때 종료"
+        }
 
         provideContent {
             val bg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF152129))

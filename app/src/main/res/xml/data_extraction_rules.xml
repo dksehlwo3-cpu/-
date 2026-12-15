@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 백업/기기 이전 규칙: API 키 저장소는 클라우드 백업·기기 이전 모두 제외 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mulddae_secure_keys.xml" />
+        <exclude domain="sharedpref" path="mulddae_keys_fallback.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mulddae_secure_keys.xml" />
+        <exclude domain="sharedpref" path="mulddae_keys_fallback.xml" />
+    </device-transfer>
+</data-extraction-rules>

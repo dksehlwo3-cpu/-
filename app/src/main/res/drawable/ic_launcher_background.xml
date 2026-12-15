@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 심해 그라데이션 배경 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#0F2A3D" />
+    <gradient
+        android:angle="270"
+        android:startColor="#0A2E4A"
+        android:centerColor="#0B4467"
+        android:endColor="#0E6E8C"
+        android:type="linear" />
 </shape>

@@ -1,0 +1,4 @@
+<resources>
+    <!-- 다크 모드에서 앱 시작 순간 흰 화면이 번쩍이지 않도록 어두운 기본 테마 사용 -->
+    <style name="Theme.MulddaeCalendar" parent="android:Theme.Material.NoActionBar" />
+</resources>

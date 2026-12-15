@@ -67,6 +67,19 @@ class MulddaeCalculatorTest {
     }
 
     @Test
+    fun `memoized lunar conversion returns identical results across a year`() {
+        var d = LocalDate.of(2026, 1, 1)
+        while (d.year == 2026) {
+            val first = MulddaeCalculator.toLunar(d)
+            val second = MulddaeCalculator.toLunar(d)
+            assertEquals(first, second)
+            d = d.plusDays(1)
+        }
+        // 캐시가 결과를 바꾸지 않는지: 기존 기준일 재확인
+        assertEquals(1, MulddaeCalculator.toLunar(LocalDate.of(2026, 12, 9)).day)
+    }
+
+    @Test
     fun `2026-12-28 is ISO week 53`() {
         val date = LocalDate.of(2026, 12, 28)
         assertEquals(53, MulddaeCalculator.isoWeek(date))

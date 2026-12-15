@@ -241,6 +241,30 @@ data class MidWeatherCache(
 data class WarningCache(
     val warnings: List<String>,
     val fetchedAtEpochMs: Long,
+    val lastError: String? = null,
+    val preliminary: List<String> = emptyList() // 예비특보 (출조불가 판정에는 쓰지 않고 안내만)
+)
+
+/** Open-Meteo 시간별 날씨 (4~10일 구간을 시간 단위로 채우기 위함) */
+@Serializable
+data class ExtHourly(
+    val dateTime: String, // "yyyyMMddHHmm"
+    val tempC: Double? = null,
+    val precipProb: Int? = null,
+    val precipMm: Double? = null,
+    val weatherCode: Int? = null,
+    val windMs: Double? = null,
+    val windDirDeg: Int? = null,
+    val gustMs: Double? = null,
+    val pressureHpa: Double? = null,
+    val windSpreadMs: Double? = null // 예보 모델 간 풍속 차이 (클수록 불확실)
+)
+
+@Serializable
+data class ExtendedForecastCache(
+    val pointId: String,
+    val hourly: List<ExtHourly>,
+    val fetchedAtEpochMs: Long,
     val lastError: String? = null
 )
 
@@ -251,7 +275,8 @@ data class FeedingAlarmEntry(
     val pointName: String,
     val isMorning: Boolean,
     val triggerAtEpochMs: Long,
-    val message: String
+    val message: String,
+    val title: String = "" // 재부팅 후 재등록 시 알림 제목 복원용 (구버전 데이터는 빈 값)
 )
 
 @Serializable
@@ -261,7 +286,12 @@ data class AppSettings(
     val weekStartSunday: Boolean = true,
     val refreshIntervalHours: Int = 0, // 0 = 앱 열 때만 갱신 (배터리 절약)
     val selectedCalendarIds: Set<Long> = emptySet(),
-    val widgetDisplayMonth: String = ""
+    val widgetDisplayMonth: String = "",
+    val writeCalendarId: Long = -1L, // 출조 일정을 저장할 캘린더 (-1 = 자동: 삼성 계정 캘린더 우선)
+    val lastUpdateCheckEpochMs: Long = 0L,
+    val fishingStyle: String = "BOAT_RAFT", // 추천 조건 기억 (FishingStyle 이름)
+    val timeWindow: String = "DAY",         // 추천 조건 기억 (TimeWindow 이름)
+    val seaMapOverlay: Boolean = true       // 지도에 바다지도(등대·부표) 겹치기
 )
 
 data class CalendarEventItem(
@@ -270,7 +300,8 @@ data class CalendarEventItem(
     val title: String,
     val startMillis: Long,
     val endMillis: Long,
-    val allDay: Boolean
+    val allDay: Boolean,
+    val isRecurring: Boolean = false
 )
 
 @Serializable

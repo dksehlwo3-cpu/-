@@ -1,12 +1,15 @@
 package com.mulddae.calendar.widget
 
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
@@ -22,6 +25,7 @@ import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -37,12 +41,19 @@ import com.mulddae.calendar.MainActivity
 import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.data.CalendarRepository
 import com.mulddae.calendar.data.PublicDataClient
+import com.mulddae.calendar.data.TideDayCache
+import com.mulddae.calendar.domain.CatchAnalysis
+import com.mulddae.calendar.domain.DayFishingEval
 import com.mulddae.calendar.domain.FishingAdvisor
+import com.mulddae.calendar.domain.ForecastConfidence
 import com.mulddae.calendar.domain.FishingStyle
 import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.domain.MulddaeCalculator
+import com.mulddae.calendar.domain.TideCurve
 import com.mulddae.calendar.domain.TideStrengthCategory
 import com.mulddae.calendar.domain.TimeWindow
+import com.mulddae.calendar.ui.parseFishingStyle
+import com.mulddae.calendar.ui.parseTimeWindow
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -74,19 +85,60 @@ class LargeCalendarWidget : GlanceAppWidget() {
         val warningCache = storage.getWarning()
         val eventsMap = calendarRepo.getEventsForMonth(displayMonth, settings.selectedCalendarIds)
         val hasKeys = storage.getKhoaApiKey().isNotBlank() || storage.getKmaWeatherApiKey().isNotBlank()
+        // 앱 화면과 같은 기준으로 추천일을 계산하도록 조류 성향·동해 보정·Open-Meteo 파고를 함께 사용
+        val marineCache = storage.getMarine(point.id)
+        val currentStrength = point.resolveCurrentStrength(marineCache)
+        val isEastSea = point.isEastSea()
+        val isCurrentMonth = displayMonth == YearMonth.from(today)
+        val tideByDate = HashMap<LocalDate, TideDayCache?>()
+        val tideOf: (LocalDate) -> TideDayCache? = { d ->
+            tideByDate.getOrPut(d) { storage.getTideDay(point.stationCode, d) }
+        }
+
+        // 오늘 조위 곡선 (어제 마지막·내일 첫 물때 포함해 자정 전후가 끊기지 않게)
+        val nowKst = java.time.LocalDateTime.now(seoul)
+        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val tidePts = TideCurve.points(tideOf(today.minusDays(1)), tideToday, tideOf(today.plusDays(1)))
+        val tideGraph = runCatching {
+            TideGraphRenderer.render(tidePts, nowKst.hour * 60 + nowKst.minute, isDark)
+        }.getOrNull()
+        val risingNow = TideCurve.isRising(tidePts, nowKst.hour * 60 + nowKst.minute)
+        val extendedCache = storage.getExtended(point.id)
 
         val midDays = midWeatherCache?.days.orEmpty()
-        val bestRankMap = FishingAdvisor.bestDaysForMonth(
-            month = displayMonth,
-            today = today,
-            mode = mode,
-            style = FishingStyle.BOAT_RAFT,
-            window = TimeWindow.DAY,
-            weather = weatherCache,
-            midWeatherDays = midDays,
-            warning = warningCache,
-            tideProvider = { d -> storage.getTideDay(point.stationCode, d) }
-        ).mapIndexed { idx, ev -> ev.date to (idx + 1) }.toMap()
+        // 앱과 같은 조건(선상/갯바위 × 주간/야간)·같은 방식(앞으로 14일 순위)으로 🥇🥈🥉
+        val style = parseFishingStyle(settings.fishingStyle)
+        val catchLogs = storage.getCatchLogs()
+        val window = parseTimeWindow(settings.timeWindow)
+        val bestRankMap = (0L..13L).map { today.plusDays(it) }.map { d ->
+            FishingAdvisor.evaluateDay(
+                date = d,
+                today = today,
+                mode = mode,
+                window = window,
+                weather = weatherCache,
+                midWeatherDays = midDays,
+                warning = warningCache,
+                tideDay = tideOf(d),
+                currentStrength = currentStrength,
+                isEastSea = isEastSea,
+                marine = marineCache,
+                extended = extendedCache
+            )
+        }
+            .filter { !it.isNoGo && it.confidence != ForecastConfidence.TIDE_ONLY }
+            .sortedWith(
+                compareByDescending<DayFishingEval> {
+                    // 앱과 동일하게 내 조과 기록 가산점 반영
+                    it.scoreFor(style) + CatchAnalysis.personalBonus(
+                        catchLogs, point.id, point.name, style, MulddaeCalculator.mulddae(it.date, mode).index
+                    ).first
+                }.thenBy { it.date }
+            )
+            .take(3)
+            .mapIndexed { idx, ev -> ev.date to (idx + 1) }
+            .toMap()
 
         provideContent {
             val size = LocalSize.current
@@ -141,12 +193,21 @@ class LargeCalendarWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxWidth().padding(bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // 다른 달을 보고 있으면 제목을 눌러 이번 달로 복귀, 이번 달이면 앱 열기
                     Text(
-                        text = "${displayMonth.monthValue}월 · ${currentWeek}주차",
-                        style = TextStyle(color = ink, fontSize = headerSp, fontWeight = FontWeight.Bold),
-                        modifier = GlanceModifier.clickable(
-                            actionStartActivity(Intent(LocalContext.current, MainActivity::class.java))
-                        )
+                        text = if (isCurrentMonth) {
+                            "${displayMonth.monthValue}월 · ${currentWeek}주차"
+                        } else {
+                            "${displayMonth.monthValue}월 · 오늘로"
+                        },
+                        style = TextStyle(color = if (isCurrentMonth) ink else sea, fontSize = headerSp, fontWeight = FontWeight.Bold),
+                        modifier = if (isCurrentMonth) {
+                            GlanceModifier.clickable(
+                                actionStartActivity(Intent(LocalContext.current, MainActivity::class.java))
+                            )
+                        } else {
+                            GlanceModifier.clickable(actionRunCallback<CurrentMonthAction>())
+                        }
                     )
                     Spacer(modifier = GlanceModifier.width(6.dp))
                     Text(
@@ -175,7 +236,21 @@ class LargeCalendarWidget : GlanceAppWidget() {
                             maxLines = 1
                         )
                     }
-                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    Spacer(modifier = GlanceModifier.width(2.dp))
+                    // 출조 일정 바로 추가
+                    Text(
+                        text = "+",
+                        style = TextStyle(color = sea, fontSize = headerSp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clickable(
+                                actionStartActivity(
+                                    Intent(LocalContext.current, MainActivity::class.java).apply {
+                                        putExtra(MainActivity.EXTRA_ACTION, MainActivity.ACTION_QUICK_ADD)
+                                        putExtra("extra_date", today.toString())
+                                    }
+                                )
+                            )
+                    )
                     Text(
                         text = "↻",
                         style = TextStyle(color = sub, fontSize = headerSp, fontWeight = FontWeight.Bold),
@@ -239,11 +314,15 @@ class LargeCalendarWidget : GlanceAppWidget() {
                                     date = cellDate,
                                     today = today,
                                     mode = mode,
-                                    window = TimeWindow.DAY,
+                                    window = window,
                                     weather = weatherCache,
                                     midWeatherDays = midDays,
                                     warning = warningCache,
-                                    tideDay = storage.getTideDay(point.stationCode, cellDate)
+                                    tideDay = tideOf(cellDate),
+                                    currentStrength = currentStrength,
+                                    isEastSea = isEastSea,
+                                    marine = marineCache,
+                                    extended = extendedCache
                                 )
                             } else null
 
@@ -373,9 +452,23 @@ class LargeCalendarWidget : GlanceAppWidget() {
                 ) {}
                 Spacer(modifier = GlanceModifier.height(4.dp))
 
+                if (tideGraph != null && size.height >= 300.dp) {
+                    Image(
+                        provider = ImageProvider(tideGraph),
+                        contentDescription = "오늘 조위 곡선",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = GlanceModifier.fillMaxWidth().height(if (isHuge) 44.dp else 36.dp)
+                    )
+                }
+
                 val tideStr = WidgetDataHelper.formatTideSummary(tideToday)
+                val flowNow = when (risingNow) {
+                    true -> "들물↑ "
+                    false -> "날물↓ "
+                    null -> ""
+                }
                 Text(
-                    text = "오늘 ${todayMulddae.name} $todayMoon | $tideStr",
+                    text = "오늘 ${todayMulddae.name} $todayMoon | $flowNow$tideStr",
                     style = TextStyle(color = ink, fontSize = footerSp, fontWeight = FontWeight.Medium),
                     maxLines = 1
                 )

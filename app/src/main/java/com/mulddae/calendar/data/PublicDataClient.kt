@@ -1,6 +1,7 @@
 package com.mulddae.calendar.data
 
 import com.mulddae.calendar.domain.KhoaStations
+import com.mulddae.calendar.domain.MarineWarnings
 import com.mulddae.calendar.domain.TideStation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -244,9 +245,10 @@ class PublicDataClient {
             "&base_date=$baseDate&base_time=$baseTime&nx=$nx&ny=$ny"
 
         return httpGet(url).mapCatching { body ->
-            val root = json.parseToJsonElement(body).jsonObject
+            val root = parseJsonOrThrow(body)
             checkGatewayError(root)
             val items = extractItems(root)
+            if (items.isEmpty()) error("단기예보 항목 없음(발표 직후일 수 있음)")
 
             val grouped = linkedMapOf<String, MutableMap<String, String>>()
             for (el in items) {
@@ -390,42 +392,105 @@ class PublicDataClient {
 
     /**
      * 기상청 기상특보 조회서비스
+     *
+     * 1순위: 특보현황(getPwnStatus) — "지금 발효 중"인 특보와 해역을 직접 받아 포인트 해역과 대조.
+     * 2순위: 특보 발표 목록(getWthrWrnList) — 종류별 최신 발표가 '해제'면 제외 (폴백).
      */
     suspend fun fetchWarnings(
         apiKey: String,
         stationCode: String
     ): Result<WarningCache> {
         if (apiKey.isBlank()) return Result.failure(IllegalStateException("기상특보 API 키 미입력"))
+        val station = KhoaStations.findByCode(stationCode)
+        val status = fetchActiveWarningStatus(apiKey, station)
+        if (status.isSuccess) return status
+        val fallback = fetchWarningsFromAnnouncements(apiKey, station)
+        return if (fallback.isSuccess) fallback else status
+    }
+
+    private suspend fun fetchActiveWarningStatus(
+        apiKey: String,
+        station: TideStation?
+    ): Result<WarningCache> {
+        val encodedKey = encodeServiceKey(apiKey)
+        val url = "https://apis.data.go.kr/1360000/WthrWrnInfoService/getPwnStatus" +
+            "?serviceKey=$encodedKey&pageNo=1&numOfRows=10&dataType=JSON"
+        return httpGet(url).mapCatching { body ->
+            val root = parseJsonOrThrow(body)
+            checkGatewayError(root)
+            val items = extractItems(root)
+            if (items.isEmpty()) {
+                // resultCode 03(NO_DATA)이면 발효 중인 특보 없음으로 간주
+                if (headerCode(root) == "03") {
+                    return@mapCatching WarningCache(emptyList(), System.currentTimeMillis(), null)
+                }
+                error("특보현황 응답에 항목 없음")
+            }
+            val latest = items.map { it.jsonObject }
+                .sortedByDescending { it.str("tmFc") ?: "" }
+                .firstOrNull { it.containsKey("t6") }
+                ?: error("특보현황 응답 형식 확인 필요(t6 없음)")
+            val active = MarineWarnings.parseActiveStatus(latest.str("t6"))
+            WarningCache(
+                warnings = MarineWarnings.matchForStation(active, station),
+                fetchedAtEpochMs = System.currentTimeMillis(),
+                lastError = null,
+                preliminary = MarineWarnings.parsePreliminary(latest.str("t7"), station)
+            )
+        }
+    }
+
+    private suspend fun fetchWarningsFromAnnouncements(
+        apiKey: String,
+        station: TideStation?
+    ): Result<WarningCache> {
         val today = LocalDate.now(seoulZone)
-        val yesterday = today.minusDays(1)
-        val fromStr = yesterday.format(DateTimeFormatter.BASIC_ISO_DATE)
+        val fromStr = today.minusDays(2).format(DateTimeFormatter.BASIC_ISO_DATE)
         val toStr = today.format(DateTimeFormatter.BASIC_ISO_DATE)
         val encodedKey = encodeServiceKey(apiKey)
         val url = "https://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrWrnList" +
-            "?ServiceKey=$encodedKey&pageNo=1&numOfRows=30&dataType=JSON" +
+            "?serviceKey=$encodedKey&pageNo=1&numOfRows=100&dataType=JSON" +
             "&fromTmFc=$fromStr&toTmFc=$toStr"
-
-        val station = KhoaStations.findByCode(stationCode)
-        val areaKeywords = listOfNotNull(station?.seaRegion, station?.warningAreaKeyword)
+        val areaKeywords = listOfNotNull(
+            station?.let { MarineWarnings.seaZoneKeyword(it) },
+            station?.seaRegion,
+            station?.warningAreaKeyword
+        )
 
         return httpGet(url).mapCatching { body ->
-            val root = json.parseToJsonElement(body).jsonObject
+            val root = parseJsonOrThrow(body)
             checkGatewayError(root)
-            val items = extractItems(root)
-            val marineKeywords = listOf("풍랑", "강풍", "태풍", "폭풍해일")
-            val matched = items.mapNotNull { el ->
-                val title = el.jsonObject.str("title") ?: return@mapNotNull null
-                val isMarine = marineKeywords.any { title.contains(it) }
-                val isArea = areaKeywords.isEmpty() || areaKeywords.any { title.contains(it) } || title.contains("해상")
-                if (isMarine && isArea && !title.contains("해제")) title else null
-            }.distinct().take(3)
-
+            val pairs = extractItems(root).mapNotNull { el ->
+                val obj = el.jsonObject
+                val title = obj.str("title") ?: return@mapNotNull null
+                val tmFc = obj.str("tmFc") ?: ""
+                tmFc to title
+            }
             WarningCache(
-                warnings = matched,
+                warnings = MarineWarnings.activeFromAnnouncements(pairs, areaKeywords),
                 fetchedAtEpochMs = System.currentTimeMillis(),
                 lastError = null
             )
         }
+    }
+
+    /**
+     * Open-Meteo 시간별 날씨 10일 (키 불필요) + 예보 모델 3종(ECMWF·GFS·ICON) 풍속 차이로 신뢰도 계산.
+     * 모델 비교 요청이 실패해도 기본 예보는 그대로 사용합니다.
+     */
+    suspend fun fetchExtendedForecast(point: FishingPoint): Result<ExtendedForecastCache> {
+        val base = "https://api.open-meteo.com/v1/forecast" +
+            "?latitude=${point.lat}&longitude=${point.lon}" +
+            "&wind_speed_unit=ms&timezone=Asia%2FSeoul&forecast_days=10"
+        val mainUrl = base + "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code," +
+            "wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl"
+        val main = httpGet(mainUrl).mapCatching {
+            OpenMeteoParser.parseForecast(it, point.id, System.currentTimeMillis())
+        }
+        val cache = main.getOrElse { return Result.failure(it) }
+        val spreadUrl = base + "&hourly=wind_speed_10m&models=ecmwf_ifs025,gfs_seamless,icon_seamless"
+        val spread = httpGet(spreadUrl).mapCatching { OpenMeteoParser.parseWindSpread(it) }.getOrDefault(emptyMap())
+        return Result.success(OpenMeteoParser.mergeSpread(cache, spread))
     }
 
     /**
@@ -473,23 +538,50 @@ class PublicDataClient {
         }
     }
 
-    private fun checkGatewayError(root: JsonObject) {
-        val header = root["response"]?.jsonObject?.get("header")?.jsonObject
+    private fun headerObj(root: JsonObject): JsonObject? =
+        root["response"]?.jsonObject?.get("header")?.jsonObject
             ?: root["header"]?.jsonObject
             ?: root["cmmMsgHeader"]?.jsonObject
+
+    private fun headerCode(root: JsonObject): String? =
+        headerObj(root)?.let { it.str("resultCode") ?: it.str("returnReasonCode") }
+
+    private fun checkGatewayError(root: JsonObject) {
+        val header = headerObj(root)
         if (header != null) {
             val code = header.str("resultCode") ?: header.str("returnReasonCode") ?: "00"
             if (code != "00" && code != "0" && code != "03") {
                 val msg = header.str("resultMsg") ?: header.str("errMsg") ?: "API 오류"
-                val friendly = when (code) {
-                    "22" -> "호출 한도 초과(22)"
-                    "30" -> "인증키 오류(30)"
-                    "20" -> "API 권한 없음(20)"
-                    else -> "$msg($code)"
-                }
-                error(friendly)
+                error(friendlyGatewayError(code, msg))
             }
         }
+    }
+
+    /**
+     * data.go.kr 게이트웨이는 dataType=JSON을 요청해도 인증 오류 등은 XML로 돌려줍니다.
+     * XML이면 오류 코드를 뽑아 사람이 읽을 수 있는 메시지로 바꿔 던집니다.
+     */
+    private fun parseJsonOrThrow(body: String): JsonObject {
+        val trimmed = body.trimStart()
+        if (trimmed.startsWith("<")) {
+            val code = Regex("<returnReasonCode>([^<]+)</returnReasonCode>|<resultCode>([^<]+)</resultCode>")
+                .find(trimmed)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }?.trim()
+            val msg = Regex("<returnAuthMsg>([^<]+)</returnAuthMsg>|<errMsg>([^<]+)</errMsg>|<resultMsg>([^<]+)</resultMsg>")
+                .find(trimmed)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }?.trim()
+            error(friendlyGatewayError(code ?: "?", msg ?: "XML 오류 응답"))
+        }
+        return runCatching { json.parseToJsonElement(trimmed).jsonObject }
+            .getOrElse { error("응답 해석 실패: ${trimmed.replace(Regex("\\s+"), " ").take(80)}") }
+    }
+
+    private fun friendlyGatewayError(code: String, msg: String): String = when (code) {
+        "12" -> "해당 오픈API 없음/활용신청 필요(12)"
+        "20" -> "API 권한 없음 - 활용신청 확인(20)"
+        "22" -> "일일 호출 한도 초과(22)"
+        "30" -> "인증키 미등록 - 승인 대기 또는 키 오류(30)"
+        "31" -> "활용기간 만료(31)"
+        "32" -> "등록되지 않은 IP(32)"
+        else -> "$msg($code)"
     }
 
     private fun extractItems(root: JsonObject): List<JsonElement> {

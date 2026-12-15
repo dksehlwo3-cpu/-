@@ -11,18 +11,19 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.mulddae.calendar.MainActivity
 import com.mulddae.calendar.R
+import com.mulddae.calendar.domain.FeedingTimePlanner
+import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.SunMoonCalculator
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import kotlin.math.abs
 
 class FeedingAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val title = intent.getStringExtra("title") ?: "🎣 피딩타임 알림"
         val body = intent.getStringExtra("body") ?: "곧 피딩타임입니다!"
         val dateStr = intent.getStringExtra("date")
+        val key = intent.getStringExtra("key")
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -36,23 +37,24 @@ class FeedingAlarmReceiver : BroadcastReceiver() {
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             if (dateStr != null) putExtra("extra_date", dateStr)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pi = PendingIntent.getActivity(
             context,
-            dateStr.hashCode(),
+            (key ?: dateStr).hashCode(),
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_tide)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
 
-        nm.notify((dateStr ?: title).hashCode(), notif)
+        runCatching { nm.notify((key ?: dateStr ?: title).hashCode(), notif) }
     }
 
     companion object {
@@ -60,7 +62,32 @@ class FeedingAlarmReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * 재부팅·앱 업데이트·시간 변경 시 예약된 피딩 알림을 다시 등록합니다.
+ * (AlarmManager 예약은 재부팅되면 모두 사라지기 때문)
+ */
+class FeedingAlarmBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                runCatching { FeedingAlarmScheduler.rescheduleAll(context, AppStorage(context)) }
+            }
+        }
+    }
+}
+
+sealed class FeedingToggleResult {
+    data class Scheduled(val entry: FeedingAlarmEntry) : FeedingToggleResult()
+    object Cancelled : FeedingToggleResult()
+    data class AlreadyPassed(val timeLabel: String) : FeedingToggleResult()
+}
+
 object FeedingAlarmScheduler {
+
+    private val seoul: ZoneId = ZoneId.of("Asia/Seoul")
 
     fun toggleAlarm(
         context: Context,
@@ -68,57 +95,26 @@ object FeedingAlarmScheduler {
         date: LocalDate,
         point: FishingPoint,
         isMorning: Boolean
-    ): FeedingAlarmEntry? {
+    ): FeedingToggleResult {
         val key = "${date}_${isMorning}"
         val current = storage.getFeedingAlarms().toMutableList()
-        val existing = current.find { it.key == key }
-        if (existing != null) {
+        if (current.any { it.key == key }) {
             cancelPendingIntent(context, key)
             current.removeAll { it.key == key }
             storage.saveFeedingAlarms(current)
-            return null
+            return FeedingToggleResult.Cancelled
         }
 
-        val seoul = ZoneId.of("Asia/Seoul")
-        val sun = SunMoonCalculator.calculate(date, point.lat, point.lon, 1)
+        val lunarDay = MulddaeCalculator.toLunar(date).day
+        val sun = SunMoonCalculator.calculate(date, point.lat, point.lon, lunarDay)
         val tideExtremes = storage.getTideDay(point.stationCode, date)?.extremes.orEmpty()
+        val plan = FeedingTimePlanner.plan(tideExtremes, sun.sunrise, sun.sunset, isMorning)
 
-        val (targetTime, reasonLabel) = if (isMorning) {
-            val morningExtremes = tideExtremes.mapNotNull { ex ->
-                parseLocalTime(ex.time)?.let { t -> ex to t }
-            }.filter { (_, t) -> !t.isBefore(LocalTime.of(5, 0)) && !t.isAfter(LocalTime.of(11, 30)) }
-
-            val chosen = morningExtremes.minByOrNull { (_, t) ->
-                abs(t.toSecondOfDay() - sun.sunrise.toSecondOfDay())
-            }
-            if (chosen != null) {
-                val (ex, t) = chosen
-                val kind = if (ex.isHigh) "만조" else "간조"
-                t.minusMinutes(30) to "오전 $kind 물돌이 피딩"
-            } else {
-                sun.sunrise.minusMinutes(30) to "새벽 일출 피딩"
-            }
-        } else {
-            val eveningExtremes = tideExtremes.mapNotNull { ex ->
-                parseLocalTime(ex.time)?.let { t -> ex to t }
-            }.filter { (_, t) -> !t.isBefore(LocalTime.of(14, 0)) && !t.isAfter(LocalTime.of(20, 30)) }
-
-            val chosen = eveningExtremes.minByOrNull { (_, t) ->
-                abs(t.toSecondOfDay() - sun.sunset.toSecondOfDay())
-            }
-            if (chosen != null) {
-                val (ex, t) = chosen
-                val kind = if (ex.isHigh) "만조" else "간조"
-                t.minusMinutes(30) to "오후 $kind 물돌이 피딩"
-            } else {
-                sun.sunset.minusMinutes(30) to "일몰 피딩"
-            }
+        val triggerMs = ZonedDateTime.of(date, plan.time, seoul).toInstant().toEpochMilli()
+        val hhmm = String.format("%02d:%02d", plan.time.hour, plan.time.minute)
+        if (triggerMs <= System.currentTimeMillis()) {
+            return FeedingToggleResult.AlreadyPassed("${date.monthValue}/${date.dayOfMonth} $hhmm")
         }
-
-        val triggerZdt = ZonedDateTime.of(date, targetTime, seoul)
-        val triggerMs = triggerZdt.toInstant().toEpochMilli()
-        val hhmm = String.format("%02d:%02d", targetTime.hour, targetTime.minute)
-        val msg = "${point.name} $reasonLabel ($hhmm) 알림"
 
         val entry = FeedingAlarmEntry(
             key = key,
@@ -126,32 +122,37 @@ object FeedingAlarmScheduler {
             pointName = point.name,
             isMorning = isMorning,
             triggerAtEpochMs = triggerMs,
-            message = msg
+            message = "${point.name} ${plan.reasonLabel} ($hhmm) 알림",
+            title = if (isMorning) "🌅 ${plan.reasonLabel}" else "🌙 ${plan.reasonLabel}"
         )
         current.add(entry)
         storage.saveFeedingAlarms(current)
-
-        if (triggerMs > System.currentTimeMillis()) {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = buildPendingIntent(context, entry, reasonLabel)
-            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMs, pi) }
-        }
-        return entry
+        schedule(context, entry)
+        return FeedingToggleResult.Scheduled(entry)
     }
 
-    private fun parseLocalTime(hhmm: String): LocalTime? {
-        val parts = hhmm.split(":")
-        if (parts.size != 2) return null
-        val h = parts[0].toIntOrNull() ?: return null
-        val m = parts[1].toIntOrNull() ?: return null
-        return runCatching { LocalTime.of(h, m) }.getOrNull()
+    /** 지난 알림은 정리하고, 남은 알림은 다시 예약합니다. */
+    fun rescheduleAll(context: Context, storage: AppStorage) {
+        val now = System.currentTimeMillis()
+        val all = storage.getFeedingAlarms()
+        val upcoming = all.filter { it.triggerAtEpochMs > now }
+        if (upcoming.size != all.size) storage.saveFeedingAlarms(upcoming)
+        upcoming.forEach { schedule(context, it) }
     }
 
-    private fun buildPendingIntent(context: Context, entry: FeedingAlarmEntry, reasonLabel: String): PendingIntent {
+    private fun schedule(context: Context, entry: FeedingAlarmEntry) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = buildPendingIntent(context, entry)
+        runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entry.triggerAtEpochMs, pi) }
+    }
+
+    private fun buildPendingIntent(context: Context, entry: FeedingAlarmEntry): PendingIntent {
+        val title = entry.title.ifBlank { if (entry.isMorning) "🌅 피딩타임 알림" else "🌙 피딩타임 알림" }
         val intent = Intent(context, FeedingAlarmReceiver::class.java).apply {
-            putExtra("title", if (entry.isMorning) "🌅 $reasonLabel" else "🌙 $reasonLabel")
+            putExtra("title", title)
             putExtra("body", "${entry.pointName} 피딩타임 30분 전입니다!")
             putExtra("date", entry.date)
+            putExtra("key", entry.key)
         }
         return PendingIntent.getBroadcast(
             context,
@@ -170,5 +171,6 @@ object FeedingAlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         am.cancel(pi)
+        pi.cancel()
     }
 }
