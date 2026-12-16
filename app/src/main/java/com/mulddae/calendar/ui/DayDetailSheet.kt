@@ -1221,8 +1221,8 @@ private fun IntegratedDayChart(
                 // 기준선
                 drawLine(outlineColor, Offset(0f, h - botPad), Offset(w, h - botPad), strokeWidth = 1f)
 
-                val minLv = tidePts.minOf { it.levelCm }.toFloat()
-                val maxLv = tidePts.maxOf { it.levelCm }.toFloat()
+                val minLv = tidePts.minOf { it.level }.toFloat()
+                val maxLv = tidePts.maxOf { it.level }.toFloat()
                 val span = (maxLv - minLv).coerceAtLeast(10f)
 
                 fun normY(min: Int): Float {
