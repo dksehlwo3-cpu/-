@@ -30,6 +30,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 직전에 앱이 비정상 종료됐다면 원인 화면을 먼저 보여줌 (본 화면이 계속 죽어도 원인을 볼 수 있게)
+        if (CrashReportActivity.hasPendingReport(this)) {
+            startActivity(Intent(this, CrashReportActivity::class.java))
+            finish()
+            return
+        }
         enableEdgeToEdge()
         handleIntent(intent)
 
@@ -201,6 +207,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (isFinishing) return
         // 위젯에서 포인트를 바꾸거나 백그라운드 갱신이 있었을 수 있으므로 저장소 상태를 다시 읽음
         viewModel.reloadAll()
         viewModel.syncIfStale()

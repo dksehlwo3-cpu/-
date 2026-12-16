@@ -40,16 +40,19 @@ class AppStorage(private val context: Context) {
     }
 
     // ---------- API Keys (Encrypted) ----------
-    fun getKhoaApiKey(): String = securePrefs.getString(KEY_KHOA, "") ?: ""
-    fun getKmaWeatherApiKey(): String = securePrefs.getString(KEY_KMA_WEATHER, "") ?: ""
-    fun getKmaWarningApiKey(): String = securePrefs.getString(KEY_KMA_WARNING, "") ?: ""
+    // 다른 기기·재설치 후 복원된 암호화 파일은 복호화가 깨질 수 있으므로 실패하면 빈 값(=키 다시 입력)
+    fun getKhoaApiKey(): String = runCatching { securePrefs.getString(KEY_KHOA, "") }.getOrNull() ?: ""
+    fun getKmaWeatherApiKey(): String = runCatching { securePrefs.getString(KEY_KMA_WEATHER, "") }.getOrNull() ?: ""
+    fun getKmaWarningApiKey(): String = runCatching { securePrefs.getString(KEY_KMA_WARNING, "") }.getOrNull() ?: ""
 
     fun saveApiKeys(khoaKey: String, kmaWeatherKey: String, kmaWarningKey: String) {
-        securePrefs.edit()
-            .putString(KEY_KHOA, khoaKey.trim())
-            .putString(KEY_KMA_WEATHER, kmaWeatherKey.trim())
-            .putString(KEY_KMA_WARNING, kmaWarningKey.trim())
-            .apply()
+        runCatching {
+            securePrefs.edit()
+                .putString(KEY_KHOA, khoaKey.trim())
+                .putString(KEY_KMA_WEATHER, kmaWeatherKey.trim())
+                .putString(KEY_KMA_WARNING, kmaWarningKey.trim())
+                .apply()
+        }
     }
 
     // ---------- Points ----------

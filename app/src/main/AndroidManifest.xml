@@ -51,6 +51,12 @@
             </intent-filter>
         </activity>
 
+        <!-- 비정상 종료 원인 표시 화면 (기본 View만 사용) -->
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light" />
+
         <receiver
             android:name=".data.FeedingAlarmReceiver"
             android:exported="false" />
