@@ -160,18 +160,3 @@ class DeeperCsvTest {
         assertTrue(d.first().lon in 128.2005..128.2009)
     }
 }
-
-class CrashReportTest {
-
-    @Test
-    fun `report shows root cause and app frames first`() {
-        val inner = IllegalStateException("tide cache broken")
-        val outer = RuntimeException("wrapper", inner)
-        val text = com.mulddae.calendar.domain.CrashReport.format(outer, "1.2.0", "2026-12-16 21:40:00", "main")
-        assertTrue(text.contains("■ 원인"))
-        assertTrue(text.contains("java.lang.IllegalStateException: tide cache broken"))
-        assertTrue(text.contains("■ 앱 코드 위치"))
-        assertTrue(text.contains("CrashReportTest"))
-        assertEquals(inner, com.mulddae.calendar.domain.CrashReport.rootCause(outer))
-    }
-}

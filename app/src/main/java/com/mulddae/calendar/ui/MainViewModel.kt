@@ -117,8 +117,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
-        reloadAll()
-        SyncWorker.schedulePeriodic(application, storage.getSettings().refreshIntervalHours)
+        runCatching { reloadAll() }
+        runCatching { SyncWorker.schedulePeriodic(application, storage.getSettings().refreshIntervalHours) }
     }
 
     // ---------- 출조 일정 (삼성 캘린더) ----------

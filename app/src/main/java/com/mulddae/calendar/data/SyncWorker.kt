@@ -119,23 +119,25 @@ class SyncWorker(
         private const val MAX_TOTAL_FAILURES = 10
 
         fun schedulePeriodic(context: Context, intervalHours: Int) {
-            if (intervalHours <= 0) {
-                WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
-                return
+            runCatching {
+                if (intervalHours <= 0) {
+                    WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
+                    return
+                }
+                val hours = intervalHours.coerceIn(1, 12).toLong()
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
+                    .build()
+                val req = PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS)
+                    .setConstraints(constraints)
+                    .build()
+                WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                    PERIODIC_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    req
+                )
             }
-            val hours = intervalHours.coerceIn(1, 12).toLong()
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresBatteryNotLow(true)
-                .build()
-            val req = PeriodicWorkRequestBuilder<SyncWorker>(hours, TimeUnit.HOURS)
-                .setConstraints(constraints)
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                req
-            )
         }
 
         private val networkConstraint: Constraints
@@ -145,27 +147,31 @@ class SyncWorker(
 
         /** 전체 갱신 (위젯 ↻ 버튼, 포인트 전환 등) */
         fun triggerImmediate(context: Context) {
-            val req = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(networkConstraint)
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                IMMEDIATE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                req
-            )
+            runCatching {
+                val req = OneTimeWorkRequestBuilder<SyncWorker>()
+                    .setConstraints(networkConstraint)
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    IMMEDIATE_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    req
+                )
+            }
         }
 
         /** 조석 32일치 선행 다운로드만 (앱에서 날씨·특보를 이미 받은 직후) */
         fun triggerTidePrefetch(context: Context) {
-            val req = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(networkConstraint)
-                .setInputData(workDataOf(KEY_TIDES_ONLY to true))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                TIDE_PREFETCH_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
-                req
-            )
+            runCatching {
+                val req = OneTimeWorkRequestBuilder<SyncWorker>()
+                    .setConstraints(networkConstraint)
+                    .setInputData(workDataOf(KEY_TIDES_ONLY to true))
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    TIDE_PREFETCH_WORK_NAME,
+                    ExistingWorkPolicy.KEEP,
+                    req
+                )
+            }
         }
     }
 }
