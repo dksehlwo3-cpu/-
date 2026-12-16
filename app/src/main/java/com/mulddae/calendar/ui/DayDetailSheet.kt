@@ -1226,7 +1226,7 @@ private fun IntegratedDayChart(
                 val span = (maxLv - minLv).coerceAtLeast(10f)
 
                 fun normY(min: Int): Float {
-                    val lv = TideCurve.levelAt(tidePts, min) ?: minLv
+                    val lv = TideCurve.levelAt(tidePts, min)?.toFloat() ?: minLv
                     val n = ((lv - minLv) / span).coerceIn(0f, 1f)
                     return topPad + chartH * (1f - n)
                 }
