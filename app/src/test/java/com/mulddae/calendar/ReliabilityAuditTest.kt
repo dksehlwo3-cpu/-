@@ -129,6 +129,15 @@ class ReliabilityAuditTest {
             fetchedAtEpochMs = 1L
         )
 
+        val midTide = TideDayCache(
+            stationCode = "DT_0014",
+            date = target.toString(),
+            extremes = listOf(
+                TideExtreme("04:00", 60, false),
+                TideExtreme("10:00", 230, true) // range 170cm -> mid flowPct (~45%)
+            ),
+            fetchedAtEpochMs = 1L
+        )
         val evBream = FishingAdvisor.evaluateDay(
             date = target,
             today = today,
@@ -137,7 +146,7 @@ class ReliabilityAuditTest {
             weather = weather,
             midWeatherDays = emptyList(),
             warning = null,
-            tideDay = null,
+            tideDay = midTide,
             marine = marine,
             species = TargetSpeciesGroup.BREAM
         )
@@ -149,7 +158,7 @@ class ReliabilityAuditTest {
             weather = weather,
             midWeatherDays = emptyList(),
             warning = null,
-            tideDay = null,
+            tideDay = midTide,
             marine = marine,
             species = TargetSpeciesGroup.OCTOPUS_EGI
         )

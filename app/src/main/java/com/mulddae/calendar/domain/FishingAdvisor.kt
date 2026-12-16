@@ -218,9 +218,11 @@ object FishingAdvisor {
             val maxWind = hourlyMatches.mapNotNull { it.windSpeedMs }.maxOrNull() ?: 4.0
             val hasRain = hourlyMatches.any { (it.ptyCode ?: 0) in 1..4 }
             val hasHeavyShower = hourlyMatches.any { it.ptyCode == 4 }
+            val maxPrecip = extMatches.mapNotNull { it.precipMm }.maxOrNull() ?: 0.0
+            val maxProb = extMatches.mapNotNull { it.precipProb }.maxOrNull() ?: 0
             rainLevel = when {
-                hasHeavyShower -> RainLevel.HEAVY
-                hasRain -> RainLevel.LIGHT
+                hasHeavyShower || maxPrecip >= 3.0 || (hasRain && maxProb >= 80) -> RainLevel.HEAVY
+                hasRain || maxPrecip >= 0.3 || maxProb >= 50 -> RainLevel.LIGHT
                 else -> RainLevel.NONE
             }
             maxWaveOut = maxWave
