@@ -5,14 +5,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-// GitHub Actions 실행 번호로 versionCode를 자동 증가 → 매 빌드가 기존 앱 위에 '업데이트'로 설치됨
-val ciRunNumber: Int? = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-val appVersionCode: Int = ciRunNumber?.let { 100 + it } ?: 3
-val appVersionName: String = "1.2.0" + (ciRunNumber?.let { ".$it" } ?: "")
-
-// 고정 서명키: CI에서 Secrets로 받은 키스토어를 사용. 없으면 기본 디버그 키(로컬 빌드용)
-val fixedKeystorePath: String? = System.getenv("SIGNING_KEYSTORE_PATH")?.takeIf { file(it).exists() }
-
 android {
     namespace = "com.mulddae.calendar"
     compileSdk = 35
@@ -21,32 +13,13 @@ android {
         applicationId = "com.mulddae.calendar"
         minSdk = 26
         targetSdk = 35
-        versionCode = appVersionCode
-        versionName = appVersionName
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        // 앱 내 '새 버전 있음' 확인용 GitHub 저장소 (owner/repo)
-        buildConfigField("String", "UPDATE_REPO", "\"dksehlwo3-cpu/-\"")
-    }
-
-    signingConfigs {
-        if (fixedKeystorePath != null) {
-            create("fixed") {
-                storeFile = file(fixedKeystorePath)
-                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-            }
-        }
     }
 
     buildTypes {
-        debug {
-            if (fixedKeystorePath != null) {
-                signingConfig = signingConfigs.getByName("fixed")
-            }
-        }
         release {
             isMinifyEnabled = false
             proguardFiles(

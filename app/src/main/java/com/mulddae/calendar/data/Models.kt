@@ -288,7 +288,6 @@ data class AppSettings(
     val selectedCalendarIds: Set<Long> = emptySet(),
     val widgetDisplayMonth: String = "",
     val writeCalendarId: Long = -1L, // 출조 일정을 저장할 캘린더 (-1 = 자동: 삼성 계정 캘린더 우선)
-    val lastUpdateCheckEpochMs: Long = 0L,
     val fishingStyle: String = "BOAT_RAFT", // 추천 조건 기억 (FishingStyle 이름)
     val timeWindow: String = "DAY",         // 추천 조건 기억 (TimeWindow 이름)
     val seaMapOverlay: Boolean = true       // 지도에 바다지도(등대·부표) 겹치기

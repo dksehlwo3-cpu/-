@@ -15,8 +15,6 @@ import com.mulddae.calendar.data.ConditionSnapshot
 import com.mulddae.calendar.data.DeeperScan
 import com.mulddae.calendar.data.ExtendedForecastCache
 import com.mulddae.calendar.data.TripEventDraft
-import com.mulddae.calendar.data.UpdateChecker
-import com.mulddae.calendar.data.UpdateInfo
 import com.mulddae.calendar.data.AppStorage
 import com.mulddae.calendar.data.CalendarEventItem
 import com.mulddae.calendar.data.CalendarRepository
@@ -87,7 +85,6 @@ data class MainUiState(
     val extended: ExtendedForecastCache? = null,
     val hasCalendarWritePermission: Boolean = false,
     val writeCalendar: DeviceCalendarInfo? = null,
-    val updateInfo: UpdateInfo? = null,
     val catchLogs: List<CatchLog> = emptyList(),
     val deeperScans: List<DeeperScan> = emptyList(),
     val pendingTab: Int? = null,      // 공유받기 등으로 이동할 탭
@@ -122,32 +119,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         reloadAll()
         SyncWorker.schedulePeriodic(application, storage.getSettings().refreshIntervalHours)
-        checkForUpdate(force = false)
-    }
-
-    // ---------- 새 버전 확인 (GitHub Release) ----------
-    fun checkForUpdate(force: Boolean) {
-        val settings = storage.getSettings()
-        val elapsed = System.currentTimeMillis() - settings.lastUpdateCheckEpochMs
-        if (!force && elapsed < 6 * 60 * 60 * 1000L) return
-        viewModelScope.launch {
-            UpdateChecker.fetchLatest(BuildConfig.UPDATE_REPO, BuildConfig.VERSION_CODE)
-                .onSuccess { info ->
-                    storage.saveSettings(storage.getSettings().copy(lastUpdateCheckEpochMs = System.currentTimeMillis()))
-                    _uiState.update { it.copy(updateInfo = info) }
-                    if (force) {
-                        val msg = if (info != null) "새 버전(빌드 ${info.buildNumber})이 있습니다." else "최신 버전입니다."
-                        Toast.makeText(getApplication(), msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-                .onFailure {
-                    if (force) Toast.makeText(getApplication(), "업데이트 확인 실패: ${it.message}", Toast.LENGTH_SHORT).show()
-                }
-        }
-    }
-
-    fun dismissUpdate() {
-        _uiState.update { it.copy(updateInfo = null) }
     }
 
     // ---------- 출조 일정 (삼성 캘린더) ----------
@@ -394,7 +365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: error("파일을 열 수 없음")
                     val file = BackupCodec.decode(text)
                     storage.savePoints(file.points)
-                    storage.saveSettings(file.settings.copy(lastUpdateCheckEpochMs = 0L))
+                    storage.saveSettings(file.settings)
                     storage.saveFeedingAlarms(file.feedingAlarms)
                     if (file.catchLogs.isNotEmpty()) storage.saveCatchLogs(file.catchLogs)
                     file.deeperScans.forEach { storage.saveDeeperScan(it) }

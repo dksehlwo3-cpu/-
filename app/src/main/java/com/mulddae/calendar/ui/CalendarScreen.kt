@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mulddae.calendar.data.CalendarEventItem
 import com.mulddae.calendar.data.TideDayCache
-import com.mulddae.calendar.data.UpdateInfo
 import com.mulddae.calendar.domain.CatchAnalysis
 import com.mulddae.calendar.domain.DayFishingEval
 import com.mulddae.calendar.domain.FeedingTimePlanner
@@ -71,9 +70,7 @@ fun CalendarScreen(
     tideProvider: (LocalDate) -> TideDayCache?,
     onOpenDayDetail: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
-    onAddTrip: (LocalDate) -> Unit = {},
-    onOpenUrl: (String) -> Unit = {},
-    onDismissUpdate: () -> Unit = {}
+    onAddTrip: (LocalDate) -> Unit = {}
 ) {
     val seoul = ZoneId.of("Asia/Seoul")
     val today = LocalDate.now(seoul)
@@ -210,10 +207,6 @@ fun CalendarScreen(
             }
         }
 
-        uiState.updateInfo?.let { info ->
-            UpdateBanner(info = info, onOpen = { onOpenUrl(info.apkUrl ?: info.pageUrl) }, onDismiss = onDismissUpdate)
-        }
-
         HeroCard(
             uiState = uiState,
             today = today,
@@ -316,31 +309,6 @@ fun CalendarScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun UpdateBanner(info: UpdateInfo, onOpen: () -> Unit, onDismiss: () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("새 버전이 있어요 (빌드 ${info.buildNumber})", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "받아서 설치하면 데이터는 그대로 유지됩니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            TextButton(onClick = onDismiss) { Text("나중에") }
-            Button(onClick = onOpen, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("받기") }
         }
     }
 }

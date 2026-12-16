@@ -31,9 +31,7 @@ fun SettingsScreen(
     onPermissionResult: () -> Unit,
     modifier: Modifier = Modifier,
     onExportBackup: (Uri) -> Unit = {},
-    onImportBackup: (Uri) -> Unit = {},
-    onCheckUpdate: () -> Unit = {},
-    onOpenUrl: (String) -> Unit = {}
+    onImportBackup: (Uri) -> Unit = {}
 ) {
     var khoaKey by remember(uiState.khoaKey) { mutableStateOf(uiState.khoaKey) }
     var weatherKey by remember(uiState.kmaWeatherKey) { mutableStateOf(uiState.kmaWeatherKey) }
@@ -355,18 +353,9 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("앱 정보", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "버전 ${BuildConfig.VERSION_NAME} (빌드 ${BuildConfig.VERSION_CODE - 100})",
+                    text = "버전 ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                uiState.updateInfo?.let { info ->
-                    Button(
-                        onClick = { onOpenUrl(info.apkUrl ?: info.pageUrl) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("새 버전 받기 (빌드 ${info.buildNumber})") }
-                }
-                OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) {
-                    Text("업데이트 확인")
-                }
             }
         }
     }

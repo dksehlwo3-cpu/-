@@ -5,7 +5,6 @@ import com.mulddae.calendar.data.ExtendedForecastCache
 import com.mulddae.calendar.data.OpenMeteoParser
 import com.mulddae.calendar.data.TideDayCache
 import com.mulddae.calendar.data.TideExtreme
-import com.mulddae.calendar.data.UpdateChecker
 import com.mulddae.calendar.domain.DayFishingEval
 import com.mulddae.calendar.domain.DayOutlook
 import com.mulddae.calendar.domain.FishingStyle
@@ -172,27 +171,6 @@ class TideCurveTest {
     @Test
     fun `no data gives empty curve`() {
         assertTrue(TideCurve.sampleDay(TideCurve.points(null, null, null)).isEmpty())
-    }
-}
-
-class UpdateCheckerTest {
-
-    private val release = """
-        {"tag_name":"build-57","html_url":"https://github.com/o/r/releases/tag/build-57",
-         "assets":[{"name":"mulddae-calendar-57.apk","browser_download_url":"https://github.com/o/r/releases/download/build-57/mulddae-calendar-57.apk"}]}
-    """.trimIndent()
-
-    @Test
-    fun `newer build is reported with apk link`() {
-        val info = UpdateChecker.parseRelease(release, currentVersionCode = 150)!!
-        assertEquals(57, info.buildNumber)
-        assertTrue(info.apkUrl!!.endsWith(".apk"))
-    }
-
-    @Test
-    fun `same or older build is ignored`() {
-        assertNull(UpdateChecker.parseRelease(release, currentVersionCode = 157))
-        assertNull(UpdateChecker.parseRelease(release, currentVersionCode = 200))
     }
 }
 

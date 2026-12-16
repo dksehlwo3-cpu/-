@@ -16,18 +16,7 @@
 
    * 설치 시 "출처를 알 수 없는 앱 설치 허용"을 한 번 켜주시면 됩니다.
 
-5. **(권장) 서명 키 고정 → 이후 덮어쓰기 업데이트**
-
-   저장소 **Settings → Secrets and variables → Actions → New repository secret**에 아래 4개를 등록합니다.
-
-   | 이름 | 값 |
-   |---|---|
-   | `SIGNING_KEYSTORE_BASE64` | 키스토어 파일(.jks)을 base64로 바꾼 문자열 |
-   | `SIGNING_STORE_PASSWORD` | 키스토어 비밀번호 |
-   | `SIGNING_KEY_ALIAS` | 키 별칭 |
-   | `SIGNING_KEY_PASSWORD` | 키 비밀번호 |
-
-   등록 후에는 main에 push할 때마다 **Releases**에 `mulddae-calendar-N.apk`가 올라오고, 앱 상단에 "새 버전이 있어요" 배너가 뜹니다(공개 저장소일 때). 키 파일은 잃어버리면 업데이트 설치가 다시 막히므로 따로 보관하세요. **키 파일과 비밀번호는 절대 저장소에 커밋하지 마세요.**
+5. **새 버전 설치 시 주의**: GitHub Actions는 빌드마다 임시 디버그 서명을 쓰므로, 새 APK가 "패키지 충돌"로 설치되지 않으면 기존 앱을 삭제한 뒤 설치하세요. 삭제 전 설정 > 백업·복원에서 **백업 파일을 만들어 두면** 설치 후 그대로 복원할 수 있습니다 (API 키는 다시 입력).
 
 ## 2. 공공데이터포털(`data.go.kr`) API 키 발급 방법
 

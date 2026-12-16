@@ -109,9 +109,7 @@ class MainActivity : ComponentActivity() {
                                 detailDate = date
                             },
                             modifier = Modifier.padding(innerPadding),
-                            onAddTrip = { date -> tripEditor = TripEditorRequest(date = date) },
-                            onOpenUrl = ::openUrl,
-                            onDismissUpdate = viewModel::dismissUpdate
+                            onAddTrip = { date -> tripEditor = TripEditorRequest(date = date) }
                         )
                         1 -> CatchScreen(
                             uiState = uiState,
@@ -142,9 +140,7 @@ class MainActivity : ComponentActivity() {
                             onPermissionResult = viewModel::reloadAll,
                             modifier = Modifier.padding(innerPadding),
                             onExportBackup = viewModel::exportBackup,
-                            onImportBackup = viewModel::importBackup,
-                            onCheckUpdate = { viewModel.checkForUpdate(force = true) },
-                            onOpenUrl = ::openUrl
+                            onImportBackup = viewModel::importBackup
                         )
                     }
 
@@ -245,10 +241,6 @@ class MainActivity : ComponentActivity() {
         runCatching { LocalDate.parse(raw) }.onSuccess {
             deepLinkDateState.value = it
         }
-    }
-
-    private fun openUrl(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     companion object {
