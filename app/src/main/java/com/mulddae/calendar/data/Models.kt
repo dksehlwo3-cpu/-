@@ -53,11 +53,18 @@ data class FishingPoint(
         PointCurrentPref.AUTO -> {
             val maxCur = marine?.maxCurrentMs
             when {
+                // 뚜렷한 외해/내만 해역 좌표는 광역 해류가 약하게 잡혀도 지형 특성을 우선 반영
+                name.contains("영일만") || lon >= 129.15 -> CurrentStrength.WEAK
+                name.contains("홍도") || name.contains("생도") || name.contains("사량도(남쪽)") -> CurrentStrength.STRONG
+                // 남해 먼바다·외해 도서 (위도 34.72 미만 남해 외해)
+                lat < 34.72 && lon in 126.85..129.15 -> CurrentStrength.STRONG
+                // 서해 외해 도서 (어청도·격렬비열도 등 경도 126.25 미만)
+                lat >= 35.0 && lon < 126.25 -> CurrentStrength.STRONG
+                // 남해 내만 깊숙한 곳 (진해만·사천만·광양만 등)
+                lat >= 34.92 && lon in 127.6..128.75 -> CurrentStrength.WEAK
                 maxCur != null && maxCur < 0.30 -> CurrentStrength.WEAK
                 maxCur != null && maxCur <= 0.65 -> CurrentStrength.NORMAL
                 maxCur != null -> CurrentStrength.STRONG
-                name.contains("영일만") || lon >= 129.2 -> CurrentStrength.WEAK
-                name.contains("사량도(남쪽)") || name.contains("홍도") || name.contains("생도") -> CurrentStrength.STRONG
                 else -> CurrentStrength.NORMAL
             }
         }
@@ -290,7 +297,9 @@ data class AppSettings(
     val writeCalendarId: Long = -1L, // 출조 일정을 저장할 캘린더 (-1 = 자동: 삼성 계정 캘린더 우선)
     val fishingStyle: String = "BOAT_RAFT", // 추천 조건 기억 (FishingStyle 이름)
     val timeWindow: String = "DAY",         // 추천 조건 기억 (TimeWindow 이름)
-    val seaMapOverlay: Boolean = true       // 지도에 바다지도(등대·부표) 겹치기
+    val seaMapOverlay: Boolean = true,      // 지도에 바다지도(등대·부표) 겹치기
+    val targetSpecies: String = "ALL",      // 추천 타깃 어종 계열 (TargetSpeciesGroup 이름)
+    val widgetTapQuickAdd: Boolean = true   // 대형 위젯 날짜 클릭 시 바로 일정 등록
 )
 
 data class CalendarEventItem(
@@ -309,7 +318,8 @@ data class MarineHourly(
     val waveHeightM: Double?,
     val swellHeightM: Double?,
     val wavePeriodSec: Double?,
-    val currentVelocityMs: Double?
+    val currentVelocityMs: Double?,
+    val seaSurfaceTempC: Double? = null
 )
 
 @Serializable

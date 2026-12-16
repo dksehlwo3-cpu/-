@@ -49,7 +49,13 @@ object WidgetDataHelper {
         val weatherPart = if (weather != null) {
             val wave = weather.waveHeightM?.let { String.format("파고 %.1fm", it) } ?: "파고 -"
             val wind = weather.windSpeedMs?.let { String.format("%s %.0fm/s", weather.windDirText(), it) } ?: "바람 -"
-            listOfNotNull(wave, wtemPart, wind, weather.skyText()).joinToString(" · ")
+            val skyLabel = when (weather.ptyCode) {
+                1, 4 -> "🌧 ${weather.skyText()}"
+                2 -> "🌨 ${weather.skyText()}"
+                3 -> "❄ ${weather.skyText()}"
+                else -> weather.skyText()
+            }
+            listOfNotNull(wave, wtemPart, wind, skyLabel).joinToString(" · ")
         } else {
             listOfNotNull("날씨 정보 없음", wtemPart).joinToString(" · ")
         }

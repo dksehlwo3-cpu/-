@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
                             onSyncNow = viewModel::syncCurrentPoint,
                             onSetTimeWindow = viewModel::setTimeWindow,
                             onSetFishingStyle = viewModel::setFishingStyle,
+                            onSetTargetSpecies = viewModel::setTargetSpecies,
                             tideProvider = viewModel::getCachedTideDay,
                             onOpenDayDetail = { date ->
                                 viewModel.selectDate(date)

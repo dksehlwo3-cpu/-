@@ -191,6 +191,27 @@ fun SettingsScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("위젯 날짜 누르면 바로 일정 등록", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "켜면 홈 위젯 달력에서 날짜를 눌렀을 때 바로 출조 일정을 등록할 수 있습니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.widgetTapQuickAdd,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(widgetTapQuickAdd = checked) }
+                        }
+                    )
+                }
+
                 OutlinedButton(
                     onClick = onSyncNow,
                     enabled = !uiState.isSyncing,

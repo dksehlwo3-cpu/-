@@ -45,6 +45,9 @@ import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.MulddaeMode
 import com.mulddae.calendar.domain.TideNow
 import com.mulddae.calendar.domain.TideStrengthCategory
+import com.mulddae.calendar.domain.RainLevel
+import com.mulddae.calendar.domain.SpeciesGuide
+import com.mulddae.calendar.domain.TargetSpeciesGroup
 import com.mulddae.calendar.domain.TimeWindow
 import com.mulddae.calendar.widget.WidgetDataHelper
 import kotlinx.coroutines.launch
@@ -67,6 +70,7 @@ fun CalendarScreen(
     onSyncNow: () -> Unit,
     onSetTimeWindow: (TimeWindow) -> Unit,
     onSetFishingStyle: (FishingStyle) -> Unit,
+    onSetTargetSpecies: (TargetSpeciesGroup) -> Unit = {},
     tideProvider: (LocalDate) -> TideDayCache?,
     onOpenDayDetail: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
@@ -79,6 +83,7 @@ fun CalendarScreen(
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { 241 })
     val scope = rememberCoroutineScope()
     var showPureMonthPlan by remember { mutableStateOf(false) }
+    var showWaterTempSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
         val m = baseMonth.plusMonths((pagerState.currentPage - initialPage).toLong())
@@ -103,6 +108,7 @@ fun CalendarScreen(
         uiState.currentMonth,
         uiState.selectedPoint.id,
         uiState.fishingStyle,
+        uiState.targetSpecies,
         uiState.marine
     ) {
         FishingAdvisor.bestPureTideDaysForMonth(
@@ -111,7 +117,8 @@ fun CalendarScreen(
             mode = mode,
             style = uiState.fishingStyle,
             tideProvider = tideProvider,
-            currentStrength = currentStrength
+            currentStrength = currentStrength,
+            species = uiState.targetSpecies
         )
     }
 
@@ -119,6 +126,7 @@ fun CalendarScreen(
     val outlook = remember(
         uiState.selectedPoint.id,
         uiState.timeWindow,
+        uiState.targetSpecies,
         uiState.weather,
         uiState.marine,
         uiState.midWeather,
@@ -140,7 +148,8 @@ fun CalendarScreen(
                 currentStrength = currentStrength,
                 isEastSea = isEastSea,
                 marine = uiState.marine,
-                extended = uiState.extended
+                extended = uiState.extended,
+                species = uiState.targetSpecies
             )
         }
     }
@@ -212,7 +221,8 @@ fun CalendarScreen(
             today = today,
             mode = mode,
             todayEval = outlook.firstOrNull(),
-            onClick = { onOpenDayDetail(today) }
+            onClick = { onOpenDayDetail(today) },
+            onTapWaterTemp = { showWaterTempSheet = true }
         )
 
         RecommendationCard(
@@ -223,6 +233,7 @@ fun CalendarScreen(
             personal = personal,
             onSetTimeWindow = onSetTimeWindow,
             onSetFishingStyle = onSetFishingStyle,
+            onSetTargetSpecies = onSetTargetSpecies,
             onOpenDay = onOpenDayDetail,
             tideProvider = tideProvider
         )
@@ -311,6 +322,18 @@ fun CalendarScreen(
             )
         }
     }
+
+    if (showWaterTempSheet) {
+        val resolvedWt = SpeciesGuide.resolveWaterTemp(today, today, uiState.waterTemp, uiState.marine)
+        WaterTempSpeciesSheet(
+            date = today,
+            resolvedTemp = resolvedWt,
+            isEastSea = isEastSea,
+            style = uiState.fishingStyle,
+            window = uiState.timeWindow,
+            onDismiss = { showWaterTempSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -319,7 +342,8 @@ private fun HeroCard(
     today: LocalDate,
     mode: MulddaeMode,
     todayEval: DayFishingEval?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onTapWaterTemp: () -> Unit
 ) {
     val lunar = MulddaeCalculator.toLunar(today)
     val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
@@ -404,19 +428,65 @@ private fun HeroCard(
             }
             Text(text = tideText, color = white.copy(alpha = 0.75f), fontSize = 12.sp)
 
+            val resolvedWt = SpeciesGuide.resolveWaterTemp(today, today, uiState.waterTemp, uiState.marine)
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (current != null) {
-                    current.waveHeightM?.let { HeroPill("🌊 파고 ${String.format("%.1f", it)}m") }
-                    current.windSpeedMs?.let { HeroPill("💨 ${current.windDirText()} ${it.toInt()}m/s") }
-                    HeroPill("☁ ${current.skyText()}")
-                    current.tempC?.let { HeroPill("🌡 ${it.toInt()}°") }
-                } else {
-                    HeroPill("날씨 정보 없음 · 새로고침")
+                // 큼직한 수온 타일 (탭하면 수온별 추천 어종 시트 열림)
+                val wtVal = resolvedWt?.tempC
+                val wtColor = when {
+                    wtVal == null -> OceanColors.Unknown
+                    wtVal < 11.0 -> Color(0xFF60A5FA)
+                    wtVal <= 19.0 -> OceanColors.Good
+                    else -> Color(0xFFF59E0B)
                 }
-                uiState.waterTemp?.waterTempC?.let { HeroPill("💧 수온 ${String.format("%.1f", it)}°") }
+                val wtBadge = wtVal?.let { SpeciesGuide.tempBadgeLabel(it).first } ?: "대기"
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(wtColor.copy(alpha = 0.22f))
+                        .border(1.dp, wtColor.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onTapWaterTemp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (resolvedWt?.isForecast == true) "예상 수온 · 어종 ▸" else "현재 수온 · 어종 ▸",
+                        color = white.copy(alpha = 0.78f),
+                        fontSize = 10.sp
+                    )
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = wtVal?.let { String.format("%.1f°C", it) } ?: "-°C",
+                            color = white,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = wtBadge,
+                            color = wtColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (current != null) {
+                        current.waveHeightM?.let { HeroPill("🌊 ${String.format("%.1f", it)}m") }
+                        current.windSpeedMs?.let { HeroPill("💨 ${current.windDirText()} ${it.toInt()}m/s") }
+                        HeroPill("☁ ${current.skyText()}")
+                    } else {
+                        HeroPill("날씨 대기 · ↻")
+                    }
+                }
             }
 
             if (warnings.isNotEmpty()) {
@@ -454,6 +524,7 @@ private fun RecommendationCard(
     personal: Map<LocalDate, Pair<Int, String?>>,
     onSetTimeWindow: (TimeWindow) -> Unit,
     onSetFishingStyle: (FishingStyle) -> Unit,
+    onSetTargetSpecies: (TargetSpeciesGroup) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
     tideProvider: (LocalDate) -> TideDayCache?
 ) {
@@ -494,6 +565,27 @@ private fun RecommendationCard(
                 selectedIndex = if (uiState.timeWindow == TimeWindow.DAY) 0 else 1,
                 onSelect = { onSetTimeWindow(if (it == 0) TimeWindow.DAY else TimeWindow.NIGHT) }
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TargetSpeciesGroup.entries.forEach { sp ->
+                    FilterChip(
+                        selected = uiState.targetSpecies == sp,
+                        onClick = { onSetTargetSpecies(sp) },
+                        label = { Text(sp.shortLabel, fontSize = 12.sp) }
+                    )
+                }
+            }
+            SpeciesGuide.targetTempWarning(uiState.targetSpecies, uiState.waterTemp?.waterTempC)?.let { warn ->
+                Text(
+                    text = "💡 $warn",
+                    fontSize = 11.sp,
+                    color = OceanColors.Poor
+                )
+            }
 
             if (ranking.isEmpty()) {
                 Text(
@@ -556,8 +648,13 @@ private fun RecommendationCard(
                                         Text("⭐ ${win.label()}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = styleColor)
                                     }
                                 }
+                                val rainIcon = when (eval.rainLevel) {
+                                    RainLevel.HEAVY -> "🌧강한비 · "
+                                    RainLevel.LIGHT -> "🌧비 · "
+                                    RainLevel.NONE -> ""
+                                }
                                 Text(
-                                    text = "${eval.confidence.label} · ${eval.reason}",
+                                    text = "$rainIcon${eval.confidence.label} · ${eval.reason}",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -789,7 +886,8 @@ private fun MonthGrid(
                                 currentStrength = currentStrength,
                                 isEastSea = isEastSea,
                                 marine = uiState.marine,
-                                extended = uiState.extended
+                                extended = uiState.extended,
+                                species = uiState.targetSpecies
                             )
                         } else null
 
@@ -929,6 +1027,10 @@ private fun MonthGrid(
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     // 예보가 있는 날은 출조 등급 색 점 (초록 좋음 · 파랑 보통 · 주황 애매 · 빨강 불가)
+                                    if (eval != null && eval.rainLevel != RainLevel.NONE) {
+                                        Text("🌧", fontSize = 8.sp)
+                                        Spacer(Modifier.width(1.dp))
+                                    }
                                     if (eval != null && eval.confidence != ForecastConfidence.TIDE_ONLY) {
                                         Box(
                                             modifier = Modifier
@@ -945,6 +1047,97 @@ private fun MonthGrid(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WaterTempSpeciesSheet(
+    date: LocalDate,
+    resolvedTemp: com.mulddae.calendar.domain.ResolvedWaterTemp?,
+    isEastSea: Boolean,
+    style: FishingStyle,
+    window: TimeWindow,
+    onDismiss: () -> Unit
+) {
+    val recs = SpeciesGuide.recommendForTemp(
+        tempC = resolvedTemp?.tempC,
+        month = date.monthValue,
+        isEastSea = isEastSea,
+        style = style,
+        window = window
+    )
+    val badge = resolvedTemp?.tempC?.let { SpeciesGuide.tempBadgeLabel(it) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (resolvedTemp != null) {
+                            "${if (resolvedTemp.isForecast) "예상" else "현재"} 수온 ${String.format("%.1f", resolvedTemp.tempC)}°C 추천 어종"
+                        } else {
+                            "${date.monthValue}월 계절 추천 어종"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = badge?.let { "${it.first} · ${it.second}" } ?: "수온 관측 대기 · 계절 기준 안내",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            recs.forEach { rec ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (rec.isCaution) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = rec.name,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (rec.isCaution) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "★".repeat(rec.stars) + "☆".repeat(5 - rec.stars) + " · 적정 ${rec.optimalTemp}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (rec.isCaution) OceanColors.Poor else OceanColors.Good
+                            )
+                        }
+                        Text(
+                            text = rec.tip,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

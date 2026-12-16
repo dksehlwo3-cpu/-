@@ -499,7 +499,7 @@ class PublicDataClient {
     suspend fun fetchOpenMeteoMarine(point: FishingPoint): Result<MarineCache> {
         val url = "https://marine-api.open-meteo.com/v1/marine" +
             "?latitude=${point.lat}&longitude=${point.lon}" +
-            "&hourly=wave_height,swell_wave_height,wave_period,ocean_current_velocity" +
+            "&hourly=wave_height,swell_wave_height,wave_period,ocean_current_velocity,sea_surface_temperature" +
             "&timezone=Asia%2FSeoul&forecast_days=10"
         return httpGet(url).mapCatching { body ->
             val root = json.parseToJsonElement(body).jsonObject
@@ -509,6 +509,7 @@ class PublicDataClient {
             val swells = hourlyObj["swell_wave_height"]?.jsonArray.orEmpty()
             val periods = hourlyObj["wave_period"]?.jsonArray.orEmpty()
             val currents = hourlyObj["ocean_current_velocity"]?.jsonArray.orEmpty()
+            val temps = hourlyObj["sea_surface_temperature"]?.jsonArray.orEmpty()
 
             val list = times.mapIndexedNotNull { idx, tEl ->
                 val rawTime = tEl.jsonPrimitive.contentOrNull ?: return@mapIndexedNotNull null
@@ -519,12 +520,14 @@ class PublicDataClient {
                 val sw = swells.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..30.0 }
                 val pr = periods.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..40.0 }
                 val cur = currents.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 }
+                val sst = temps.getOrNull(idx)?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it in -2.0..35.0 }
                 MarineHourly(
                     dateTime = dt.substring(0, 12),
                     waveHeightM = w,
                     swellHeightM = sw,
                     wavePeriodSec = pr,
-                    currentVelocityMs = cur
+                    currentVelocityMs = cur,
+                    seaSurfaceTempC = sst
                 )
             }
             val maxCur = list.mapNotNull { it.currentVelocityMs }.maxOrNull()

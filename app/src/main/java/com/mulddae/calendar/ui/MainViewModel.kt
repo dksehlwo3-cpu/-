@@ -41,6 +41,7 @@ import com.mulddae.calendar.domain.SnapshotBuilder
 import com.mulddae.calendar.domain.KhoaStations
 import com.mulddae.calendar.domain.MulddaeCalculator
 import com.mulddae.calendar.domain.SunMoonCalculator
+import com.mulddae.calendar.domain.TargetSpeciesGroup
 import com.mulddae.calendar.domain.TimeWindow
 import com.mulddae.calendar.domain.TripTemplates
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,7 @@ data class MainUiState(
     val kmaWarningKey: String = "",
     val timeWindow: TimeWindow = TimeWindow.DAY,
     val fishingStyle: FishingStyle = FishingStyle.BOAT_RAFT,
+    val targetSpecies: TargetSpeciesGroup = TargetSpeciesGroup.ALL,
     val isSyncing: Boolean = false,
     val syncMessage: String? = null,
     val extended: ExtendedForecastCache? = null,
@@ -424,6 +426,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateWidgets()
     }
 
+    fun setTargetSpecies(species: TargetSpeciesGroup) {
+        val s = storage.getSettings().copy(targetSpecies = species.name)
+        storage.saveSettings(s)
+        _uiState.update { it.copy(targetSpecies = species, settings = s) }
+        updateWidgets()
+    }
+
     fun toggleFeedingAlarm(date: LocalDate, isMorning: Boolean) {
         val point = _uiState.value.selectedPoint
         val msg = when (val res = FeedingAlarmScheduler.toggleAlarm(getApplication(), storage, date, point, isMorning)) {
@@ -482,6 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 kmaWarningKey = storage.getKmaWarningApiKey(),
                 extended = storage.getExtended(selected.id),
                 fishingStyle = parseFishingStyle(settings.fishingStyle),
+                targetSpecies = TargetSpeciesGroup.of(settings.targetSpecies),
                 catchLogs = storage.getCatchLogs(),
                 deeperScans = storage.getDeeperScans(),
                 timeWindow = parseTimeWindow(settings.timeWindow),
