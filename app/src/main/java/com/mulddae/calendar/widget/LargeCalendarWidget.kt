@@ -171,9 +171,10 @@ class LargeCalendarWidget : GlanceAppWidget() {
             val sat = ColorProvider(day = Color(0xFF2F6BD6), night = Color(0xFF7FA8FF))
             val todayBg = ColorProvider(day = Color(0xFF0F2A3D), night = Color(0xFF5FB0E3))
             val todayFg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF0A0F14))
-            val rainBg = ColorProvider(day = Color(0xFFE6F3FC), night = Color(0xFF0F2333))
+            val rainBg = ColorProvider(day = Color(0xFFE1F0FC), night = Color(0xFF10283B))
             val rainFg = ColorProvider(day = Color(0xFF1A73E8), night = Color(0xFF6BB8FF))
-            val divider = ColorProvider(day = Color(0xFFE3E9EE), night = Color(0xFF1A252E))
+            val cardBg = ColorProvider(day = Color(0xFFF0F5FA), night = Color(0xFF111B24))
+            val divider = ColorProvider(day = Color(0xFFE3E9EE), night = Color(0xFF1D2B36))
 
             val firstDay = displayMonth.atDay(1)
             val startDow = if (settings.weekStartSunday) 7 else 1
@@ -243,20 +244,29 @@ class LargeCalendarWidget : GlanceAppWidget() {
                         )
                     }
                     Spacer(modifier = GlanceModifier.width(2.dp))
-                    // 출조 일정 바로 추가
-                    Text(
-                        text = "+",
-                        style = TextStyle(color = sea, fontSize = headerSp, fontWeight = FontWeight.Bold),
-                        modifier = GlanceModifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    Spacer(modifier = GlanceModifier.width(4.dp))
+                    // 출조 일정 바로 추가 알약 버튼
+                    Box(
+                        modifier = GlanceModifier
+                            .background(seaLight)
+                            .cornerRadius(8.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
                             .clickable(
                                 actionStartActivity(
                                     Intent(LocalContext.current, MainActivity::class.java).apply {
+                                        action = "com.mulddae.calendar.WIDGET_QUICK_ADD"
                                         putExtra(MainActivity.EXTRA_ACTION, MainActivity.ACTION_QUICK_ADD)
                                         putExtra("extra_date", today.toString())
                                     }
                                 )
                             )
-                    )
+                    ) {
+                        Text(
+                            text = "+일정",
+                            style = TextStyle(color = sea, fontSize = eventSp, fontWeight = FontWeight.Bold),
+                            maxLines = 1
+                        )
+                    }
                     Text(
                         text = "↻",
                         style = TextStyle(color = sub, fontSize = headerSp, fontWeight = FontWeight.Bold),
@@ -467,64 +477,70 @@ class LargeCalendarWidget : GlanceAppWidget() {
                     }
                 }
 
-                Box(
+                Spacer(modifier = GlanceModifier.height(4.dp))
+                Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .height(1.dp)
-                        .background(divider)
-                        .padding(vertical = 2.dp)
-                ) {}
-                Spacer(modifier = GlanceModifier.height(4.dp))
+                        .background(cardBg)
+                        .cornerRadius(12.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    if (tideGraph != null && size.height >= 280.dp) {
+                        Image(
+                            provider = ImageProvider(tideGraph),
+                            contentDescription = "오늘 조위 곡선",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = GlanceModifier.fillMaxWidth().height(if (isHuge) 56.dp else 44.dp)
+                        )
+                        Spacer(modifier = GlanceModifier.height(4.dp))
+                    }
 
-                if (tideGraph != null && size.height >= 300.dp) {
-                    Image(
-                        provider = ImageProvider(tideGraph),
-                        contentDescription = "오늘 조위 곡선",
-                        contentScale = ContentScale.FillBounds,
-                        modifier = GlanceModifier.fillMaxWidth().height(if (isHuge) 44.dp else 36.dp)
+                    val tideStr = WidgetDataHelper.formatTideSummary(tideToday)
+                    val flowNow = when (risingNow) {
+                        true -> "들물↑ "
+                        false -> "날물↓ "
+                        null -> ""
+                    }
+                    Text(
+                        text = "오늘 ${todayMulddae.name} $todayMoon · $flowNow$tideStr",
+                        style = TextStyle(color = ink, fontSize = footerSp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+
+                    val weatherStr = WidgetDataHelper.formatWeatherSummary(currentWeather, warnings, waterTemp)
+                    val isNowRain = (currentWeather?.ptyCode ?: 0) in 1..4
+                    val weatherColor = when {
+                        warnings.isNotEmpty() -> sun
+                        isNowRain -> rainFg
+                        else -> sea
+                    }
+                    Text(
+                        text = weatherStr,
+                        style = TextStyle(color = weatherColor, fontSize = footerSp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+
+                    val updatedEpoch = weatherCache?.fetchedAtEpochMs ?: tideToday?.fetchedAtEpochMs
+                    val updatedStr = WidgetDataHelper.formatUpdatedLabel(
+                        epochMs = updatedEpoch,
+                        error = weatherCache?.lastError,
+                        hasKeys = hasKeys
+                    )
+                    val filterTag = buildString {
+                        append(style.label)
+                        append("·")
+                        append(if (window == TimeWindow.DAY) "주간" else "야간")
+                        if (species != TargetSpeciesGroup.ALL) {
+                            append("·")
+                            append(species.shortLabel)
+                        }
+                    }
+                    Text(
+                        text = "$filterTag | $updatedStr",
+                        style = TextStyle(color = sub, fontSize = eventSp),
+                        maxLines = 1
                     )
                 }
-
-                val tideStr = WidgetDataHelper.formatTideSummary(tideToday)
-                val flowNow = when (risingNow) {
-                    true -> "들물↑ "
-                    false -> "날물↓ "
-                    null -> ""
-                }
-                Text(
-                    text = "오늘 ${todayMulddae.name} $todayMoon | $flowNow$tideStr",
-                    style = TextStyle(color = ink, fontSize = footerSp, fontWeight = FontWeight.Medium),
-                    maxLines = 1
-                )
-
-                val weatherStr = WidgetDataHelper.formatWeatherSummary(currentWeather, warnings, waterTemp)
-                val warnColor = if (warnings.isNotEmpty()) sun else sea
-                Text(
-                    text = weatherStr,
-                    style = TextStyle(color = warnColor, fontSize = footerSp, fontWeight = FontWeight.Bold),
-                    maxLines = 1
-                )
-
-                val updatedEpoch = weatherCache?.fetchedAtEpochMs ?: tideToday?.fetchedAtEpochMs
-                val updatedStr = WidgetDataHelper.formatUpdatedLabel(
-                    epochMs = updatedEpoch,
-                    error = weatherCache?.lastError,
-                    hasKeys = hasKeys
-                )
-                val filterTag = buildString {
-                    append(style.label)
-                    append("·")
-                    append(if (window == TimeWindow.DAY) "주간" else "야간")
-                    if (species != TargetSpeciesGroup.ALL) {
-                        append("·")
-                        append(species.shortLabel)
-                    }
-                }
-                Text(
-                    text = "$filterTag | $updatedStr",
-                    style = TextStyle(color = sub, fontSize = eventSp),
-                    maxLines = 1
-                )
             }
         }
     }

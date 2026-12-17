@@ -37,8 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +60,7 @@ import com.mulddae.calendar.domain.SunMoonCalculator
 import com.mulddae.calendar.domain.TideStrengthCategory
 import com.mulddae.calendar.domain.BeginnerMetricTip
 import com.mulddae.calendar.domain.FishingWindow
+import com.mulddae.calendar.domain.RainLevel
 import com.mulddae.calendar.domain.SpeciesGuide
 import com.mulddae.calendar.domain.SunMoonInfo
 import com.mulddae.calendar.domain.TideCurve
@@ -175,9 +180,11 @@ private fun DayDetailPage(
             species = uiState.targetSpecies
         )
     }
-    val bestWindow = remember(date, uiState.selectedPoint.id, uiState.timeWindow, uiState.weather, uiState.marine, uiState.extended, extremes) {
-        val cond = FishingWindowFinder.conditionsFor(date, uiState.weather, uiState.marine, uiState.extended)
-        FishingWindowFinder.best(extremes, sunMoon.sunrise, sunMoon.sunset, uiState.timeWindow, cond)
+    val hourCondProvider = remember(date, uiState.weather, uiState.marine, uiState.extended) {
+        FishingWindowFinder.conditionsFor(date, uiState.weather, uiState.marine, uiState.extended)
+    }
+    val bestWindow = remember(date, uiState.selectedPoint.id, uiState.timeWindow, hourCondProvider, extremes) {
+        FishingWindowFinder.best(extremes, sunMoon.sunrise, sunMoon.sunset, uiState.timeWindow, hourCondProvider)
     }
     val extHourly = uiState.extended?.hourly.orEmpty()
     val prelim = uiState.warning?.preliminary.orEmpty()
@@ -520,39 +527,85 @@ private fun DayDetailPage(
             }
         }
 
-        // 출조불가 경고 또는 물돌이·점수 요약 카드
+        // 조과 지수 링 + 물돌이·점수 요약 카드 (목업 스타일)
+        val mainScore = if (dayEval.isNoGo) 0 else dayEval.scoreFor(uiState.fishingStyle)
+        val ratingLabel = when {
+            dayEval.isNoGo -> "불가"
+            mainScore >= 80 -> "최적"
+            mainScore >= 70 -> "좋음"
+            mainScore >= 55 -> "보통"
+            else -> "애매"
+        }
+        val ringColor = scoreColor(mainScore, dayEval.isNoGo)
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (dayEval.isNoGo) {
                     MaterialTheme.colorScheme.errorContainer
                 } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                 }
             ),
-            shape = RoundedCornerShape(10.dp)
+            shape = RoundedCornerShape(14.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(
-                    text = if (dayEval.isNoGo) "🚫 ${dayEval.reason}" else turnSummary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (dayEval.isNoGo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-                val curBadge = if (uiState.marine?.maxCurrentMs != null && uiState.selectedPoint.currentPref == com.mulddae.calendar.data.PointCurrentPref.AUTO) {
-                    "${currentStrength.label}·최대${String.format("%.2f", uiState.marine.maxCurrentMs)}m/s"
-                } else currentStrength.label
-                Text(
-                    text = "물흐름 ${dayEval.flowPercent}%(${dayEval.flowLabel}) · $curBadge · ${uiState.fishingStyle.label} ${dayEval.scoreFor(uiState.fishingStyle)}점",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (prelim.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ScoreRing(
+                        score = mainScore,
+                        color = ringColor,
+                        diameter = 62.dp,
+                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                        textColor = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "🔔 예비특보: ${prelim.joinToString(" / ")}",
+                        text = ratingLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = OceanColors.Poor
+                        color = ringColor
                     )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = if (dayEval.isNoGo) "🚫 ${dayEval.reason}" else turnSummary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (dayEval.isNoGo) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                    val curBadge = if (uiState.marine?.maxCurrentMs != null && uiState.selectedPoint.currentPref == com.mulddae.calendar.data.PointCurrentPref.AUTO) {
+                        "${currentStrength.label}·최대${String.format("%.2f", uiState.marine.maxCurrentMs)}m/s"
+                    } else currentStrength.label
+                    Text(
+                        text = "물흐름 ${dayEval.flowPercent}%(${dayEval.flowLabel}) · $curBadge",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val skyNow = dayForecasts.firstOrNull { it.dateTime.endsWith("1200") }?.skyText()
+                        ?: dayForecasts.firstOrNull()?.skyText()
+                    val rainOrSky = when (dayEval.rainLevel) {
+                        RainLevel.HEAVY -> "🌧 강한 비"
+                        RainLevel.LIGHT -> "🌧 약한 비"
+                        RainLevel.NONE -> skyNow ?: "맑음/구름"
+                    }
+                    val waveTxt = dayEval.maxWaveM?.let { String.format("파고 %.1fm", it) } ?: "파고 -"
+                    val windTxt = dayEval.maxWindMs?.let { String.format("풍속 %.0fm/s", it) } ?: "풍속 -"
+                    Text(
+                        text = "$rainOrSky · $waveTxt · $windTxt (${uiState.fishingStyle.label})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (dayEval.rainLevel != RainLevel.NONE) OceanColors.Fair else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (prelim.isNotEmpty()) {
+                        Text(
+                            text = "🔔 예비특보: ${prelim.joinToString(" / ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = OceanColors.Poor
+                        )
+                    }
                 }
             }
         }
@@ -572,7 +625,8 @@ private fun DayDetailPage(
                 now = now,
                 tidePts = tidePts,
                 sunMoon = sunMoon,
-                bestWindow = bestWindow
+                bestWindow = bestWindow,
+                hourCond = hourCondProvider
             )
         }
 
@@ -586,7 +640,60 @@ private fun DayDetailPage(
         val fTip = SpeciesGuide.flowTip(dayEval.flowPercent, currentStrength)
         val mTip = SpeciesGuide.moonTip(lunar.day)
 
+        val skySummary = when (dayEval.rainLevel) {
+            RainLevel.HEAVY -> "🌧 강한 비"
+            RainLevel.LIGHT -> "🌧 약한 비"
+            RainLevel.NONE -> dayForecasts.firstOrNull { it.dateTime.endsWith("1200") }?.skyText()
+                ?: dayForecasts.firstOrNull()?.skyText()
+                ?: "예보 대기"
+        }
+        val rainTip = when (dayEval.rainLevel) {
+            RainLevel.NONE -> BeginnerMetricTip(
+                statusLabel = skySummary,
+                shortHint = "비 걱정 없는 날씨",
+                detailText = "비 예보가 없어 시야와 채비 관리가 편합니다. 흐린 날에는 오히려 물고기 경계심이 줄어 입질이 활발해지기도 합니다."
+            )
+            RainLevel.LIGHT -> BeginnerMetricTip(
+                statusLabel = "🌧 약한 비 (~1mm)",
+                shortHint = "우비 착용 시 출조 가능",
+                detailText = "시간당 1mm 안팎의 약한 비는 우비·방수 장갑을 챙기면 충분히 낚시할 수 있습니다. 다만 두족류(문어·오징어)는 물이 흐려지면 입질이 줄 수 있습니다."
+            )
+            RainLevel.HEAVY -> BeginnerMetricTip(
+                statusLabel = "🌧 강한 비 (3mm+)",
+                shortHint = "체온 저하·미끄럼 주의",
+                detailText = "시간당 3mm 이상의 비는 채비 엉킴, 시야 저하, 갯바위·테트라포드 미끄럼 위험이 커 추천 순위에서 감점됩니다."
+            )
+        }
+        val waveVal = dayEval.maxWaveM
+        val windVal = dayEval.maxWindMs
+        val waveTip = BeginnerMetricTip(
+            statusLabel = waveVal?.let {
+                val swellTxt = if (dayEval.isSwellRisk) " · 너울주의" else ""
+                String.format("%.1fm · %s$swellTxt", it, windVal?.let { w -> "${w.toInt()}m/s" } ?: "-")
+            } ?: "예보 대기",
+            shortHint = if (dayEval.isSwellRisk) "장주기 너울 갯바위 위험" else if ((waveVal ?: 0.0) >= 0.9) "선상 멀미·채비 주의" else "무난한 해상 상태",
+            detailText = "파고 0.5m 이하는 초보자도 편한 잔잔한 바다입니다. 0.9~1.1m 구간은 선상에서는 멀미와 채비 안착이 불리해 감점되지만, 너울(주기 8초↑)이 없는 갯바위에서는 포말이 생겨 감성돔·방어 입질에 유리할 수 있습니다."
+        )
+
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricGuideTile(
+                    title = "날씨 · 강수 ⓘ",
+                    value = rainTip.statusLabel,
+                    hint = rainTip.shortHint,
+                    accent = if (dayEval.rainLevel != RainLevel.NONE) OceanColors.Fair else OceanColors.Good,
+                    onClick = { metricPopup = "날씨와 강수" to rainTip },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricGuideTile(
+                    title = "파고 · 바람 ⓘ",
+                    value = waveTip.statusLabel,
+                    hint = waveTip.shortHint,
+                    accent = if (dayEval.isSwellRisk) OceanColors.NoGo else OceanColors.Boat,
+                    onClick = { metricPopup = "파고와 너울·바람" to waveTip },
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val wtVal = resolvedWt?.tempC
                 val wtTitle = if (resolvedWt?.isForecast == true) "예상 수온 · 어종 ▸" else "현재 수온 · 어종 ▸"
@@ -1170,8 +1277,10 @@ private fun IntegratedDayChart(
     now: LocalDateTime,
     tidePts: List<TideCurve.Pt>,
     sunMoon: SunMoonInfo,
-    bestWindow: FishingWindow?
+    bestWindow: FishingWindow?,
+    hourCond: (Int) -> FishingWindowFinder.HourCond? = { null }
 ) {
+    val surfaceBg = MaterialTheme.colorScheme.surface
     val riseColor = OceanColors.Fair
     val fallColor = OceanColors.Good
     val feedColor = OceanColors.Poor
@@ -1187,11 +1296,11 @@ private fun IntegratedDayChart(
                 Text("24시간 조위 · 피딩 그래프", style = MaterialTheme.typography.titleSmall)
                 Text("들물(파랑) · 날물(초록) · 피딩(노랑)", fontSize = 10.sp, color = textColor)
             }
-            Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
+            Canvas(modifier = Modifier.fillMaxWidth().height(132.dp)) {
                 val w = size.width
                 val h = size.height
-                val topPad = 10.dp.toPx()
-                val botPad = 14.dp.toPx()
+                val topPad = 24.dp.toPx()
+                val botPad = 18.dp.toPx()
                 val chartH = (h - topPad - botPad).coerceAtLeast(20f)
 
                 // 일출·일몰 피딩 밴드 (±45분)
@@ -1218,8 +1327,27 @@ private fun IntegratedDayChart(
                     )
                 }
 
-                // 기준선
-                drawLine(outlineColor, Offset(0f, h - botPad), Offset(w, h - botPad), strokeWidth = 1f)
+                // 점선 그리드 (06, 12, 18시 + 중앙선)
+                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                for (hr in listOf(6, 12, 18)) {
+                    val gx = (hr * 60f / 1440f) * w
+                    drawLine(
+                        color = outlineColor.copy(alpha = 0.25f),
+                        start = Offset(gx, topPad),
+                        end = Offset(gx, h - botPad),
+                        strokeWidth = 1f,
+                        pathEffect = dash
+                    )
+                }
+                drawLine(
+                    color = outlineColor.copy(alpha = 0.2f),
+                    start = Offset(0f, topPad + chartH / 2f),
+                    end = Offset(w, topPad + chartH / 2f),
+                    strokeWidth = 1f,
+                    pathEffect = dash
+                )
+                // 바닥 기준선
+                drawLine(outlineColor.copy(alpha = 0.45f), Offset(0f, h - botPad), Offset(w, h - botPad), strokeWidth = 1.2f)
 
                 val minLv = tidePts.minOf { it.level }.toFloat()
                 val maxLv = tidePts.maxOf { it.level }.toFloat()
@@ -1231,6 +1359,25 @@ private fun IntegratedDayChart(
                     return topPad + chartH * (1f - n)
                 }
 
+                // 그라데이션 영역 채움
+                val fillPath = Path().apply {
+                    moveTo(0f, h - botPad)
+                    lineTo(0f, normY(0))
+                    for (m in 15..1440 step 15) {
+                        lineTo((m / 1440f) * w, normY(m))
+                    }
+                    lineTo(w, h - botPad)
+                    close()
+                }
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(riseColor.copy(alpha = 0.28f), riseColor.copy(alpha = 0.0f)),
+                        startY = topPad,
+                        endY = h - botPad
+                    )
+                )
+
                 var prevX = 0f
                 var prevY = normY(0)
                 for (m in 15..1440 step 15) {
@@ -1241,22 +1388,20 @@ private fun IntegratedDayChart(
                         color = if (rising) riseColor else fallColor,
                         start = Offset(prevX, prevY),
                         end = Offset(x, y),
-                        strokeWidth = 3.dp.toPx(),
+                        strokeWidth = 3.2.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                     prevX = x
                     prevY = y
                 }
 
-                // 오늘 간·만조 점
+                // 오늘 간·만조 점 (외곽선 링)
                 tidePts.filter { it.minute in 0..1440 }.forEach { pt ->
                     val cx = (pt.minute / 1440f) * w
                     val cy = normY(pt.minute)
-                    drawCircle(
-                        color = if (pt.isHigh) riseColor else fallColor,
-                        radius = 4.dp.toPx(),
-                        center = Offset(cx, cy)
-                    )
+                    val ptColor = if (pt.isHigh) riseColor else fallColor
+                    drawCircle(color = surfaceBg, radius = 5.5.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = ptColor, radius = 3.8.dp.toPx(), center = Offset(cx, cy))
                 }
 
                 // 현재 시각 점선
@@ -1269,10 +1414,98 @@ private fun IntegratedDayChart(
                         strokeWidth = 1.5.dp.toPx()
                     )
                 }
+
+                // 차트 위 일출·일몰·최적·간만조 텍스트 라벨
+                val labelPaint = android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    textSize = 9.5.sp.toPx()
+                    textAlign = android.graphics.Paint.Align.CENTER
+                }
+                labelPaint.color = feedColor.toArgb()
+                drawContext.canvas.nativeCanvas.drawText(
+                    "일출 ${sunMoon.sunriseStr()}",
+                    ((srMin / 1440f) * w).coerceIn(28.dp.toPx(), w - 28.dp.toPx()),
+                    11.dp.toPx(),
+                    labelPaint
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    "일몰 ${sunMoon.sunsetStr()}",
+                    ((ssMin / 1440f) * w).coerceIn(28.dp.toPx(), w - 28.dp.toPx()),
+                    11.dp.toPx(),
+                    labelPaint
+                )
+                bestWindow?.let { bw ->
+                    val midX = (((bw.startHour + bw.endHour) / 2f) * 60f / 1440f) * w
+                    labelPaint.color = OceanColors.Good.toArgb()
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "최적 ${bw.label()}",
+                        midX.coerceIn(34.dp.toPx(), w - 34.dp.toPx()),
+                        21.dp.toPx(),
+                        labelPaint
+                    )
+                }
+                tidePts.filter { it.minute in 60..1380 }.forEach { pt ->
+                    val cx = ((pt.minute / 1440f) * w).coerceIn(24.dp.toPx(), w - 24.dp.toPx())
+                    val cy = normY(pt.minute)
+                    val hh = pt.minute / 60
+                    val mm = pt.minute % 60
+                    val tag = String.format("%s %02d:%02d", if (pt.isHigh) "만" else "간", hh, mm)
+                    labelPaint.color = (if (pt.isHigh) riseColor else fallColor).toArgb()
+                    val ty = if (pt.isHigh) (cy - 7.dp.toPx()).coerceAtLeast(22.dp.toPx()) else (cy + 13.dp.toPx()).coerceAtMost(h - 4.dp.toPx())
+                    drawContext.canvas.nativeCanvas.drawText(tag, cx, ty, labelPaint)
+                }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 listOf("00시", "06시", "12시", "18시", "24시").forEach { lbl ->
                     Text(lbl, fontSize = 10.sp, color = textColor)
+                }
+            }
+            // 시간대별 파고·풍속 미니 바 스트립
+            val slotHours = listOf(0, 6, 12, 18, 22)
+            val slotConds = slotHours.map { it to hourCond(it) }
+            if (slotConds.any { it.second?.waveM != null || it.second?.windMs != null }) {
+                HorizontalDivider(color = outlineColor.copy(alpha = 0.18f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    slotConds.forEach { (hr, c) ->
+                        val wv = c?.waveM
+                        val ws = c?.windMs
+                        val barH = ((wv ?: 0.3) / 1.5).coerceIn(0.18, 1.0).toFloat() * 18f
+                        val barColor = when {
+                            wv == null -> outlineColor.copy(alpha = 0.35f)
+                            wv >= 1.1 -> OceanColors.NoGo
+                            wv >= 0.8 -> OceanColors.Poor
+                            else -> OceanColors.Fair
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(22.dp)
+                                    .height(barH.dp)
+                                    .background(barColor.copy(alpha = 0.78f), RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                            )
+                            Text(
+                                text = wv?.let { String.format("%.1fm", it) } ?: "-",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = buildString {
+                                    if (c?.rain == true) append("🌧")
+                                    append(ws?.let { "${it.toInt()}m/s" } ?: "${hr}시")
+                                },
+                                fontSize = 9.sp,
+                                color = if (c?.rain == true) OceanColors.Fair else textColor
+                            )
+                        }
+                    }
                 }
             }
         }

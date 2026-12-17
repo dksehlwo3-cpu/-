@@ -482,7 +482,7 @@ private fun HeroCard(
                     if (current != null) {
                         current.waveHeightM?.let { HeroPill("🌊 ${String.format("%.1f", it)}m") }
                         current.windSpeedMs?.let { HeroPill("💨 ${current.windDirText()} ${it.toInt()}m/s") }
-                        HeroPill("☁ ${current.skyText()}")
+                        HeroPill(if ((current.ptyCode ?: 0) in 1..4) "🌧 ${current.skyText()}" else "☁ ${current.skyText()}")
                     } else {
                         HeroPill("날씨 대기 · ↻")
                     }

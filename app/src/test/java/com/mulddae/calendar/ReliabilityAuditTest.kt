@@ -76,25 +76,43 @@ class ReliabilityAuditTest {
     }
 
     @Test
-    fun `active warning only blocks today and tomorrow, +2 day keeps recommendation with ref flag`() {
-        val today = LocalDate.of(2026, 12, 16)
-        val plus2 = today.plusDays(2) // 12/18
-        val warning = WarningCache(warnings = listOf("풍랑주의보 : 남해동부먼바다"), fetchedAtEpochMs = 1L)
-        val weather = sampleWeather(plus2, waveM = 0.5, windMs = 4.0)
+    fun `active warning only blocks today for matching zone, while +1 day and far-outer sea warnings keep forecast with ref flag`() {
+        val today = LocalDate.of(2026, 12, 17)
+        val tomorrow = today.plusDays(1) // 12/18
+        val warningNear = WarningCache(warnings = listOf("풍랑주의보 (남해동부앞바다)"), fetchedAtEpochMs = 1L)
+        val warningFarOuter = WarningCache(warnings = listOf("풍랑주의보 (남해동부바깥먼바다)"), fetchedAtEpochMs = 1L)
+        val calmTomorrow = sampleWeather(tomorrow, waveM = 0.4, windMs = 2.0)
 
-        val evPlus2 = FishingAdvisor.evaluateDay(
-            date = plus2,
+        // 내일(12/18)은 현재 특보가 있어도 내일 실제 예보(0.4m, 2m/s) 기준으로 평가 + 참고 배너
+        val evTomorrow = FishingAdvisor.evaluateDay(
+            date = tomorrow,
             today = today,
             mode = MulddaeMode.SOUTH_EAST_8,
             window = TimeWindow.DAY,
-            weather = weather,
+            weather = calmTomorrow,
             midWeatherDays = emptyList(),
-            warning = warning,
+            warning = warningNear,
             tideDay = null
         )
-        assertFalse(evPlus2.isNoGo)
-        assertTrue(evPlus2.hasActiveWarningRef)
+        assertFalse(evTomorrow.isNoGo)
+        assertTrue(evTomorrow.hasActiveWarningRef)
 
+        // 사량도(NORMAL)에서 바깥먼바다 특보는 오늘도 출조불가 아님 (참고만)
+        val evNearshoreFarWarning = FishingAdvisor.evaluateDay(
+            date = today,
+            today = today,
+            mode = MulddaeMode.SOUTH_EAST_8,
+            window = TimeWindow.DAY,
+            weather = sampleWeather(today, waveM = 0.4, windMs = 2.0),
+            midWeatherDays = emptyList(),
+            warning = warningFarOuter,
+            tideDay = null,
+            currentStrength = CurrentStrength.NORMAL
+        )
+        assertFalse(evNearshoreFarWarning.isNoGo)
+        assertTrue(evNearshoreFarWarning.hasActiveWarningRef)
+
+        // 앞바다 특보는 오늘 출조불가
         val evToday = FishingAdvisor.evaluateDay(
             date = today,
             today = today,
@@ -102,7 +120,7 @@ class ReliabilityAuditTest {
             window = TimeWindow.DAY,
             weather = sampleWeather(today, waveM = 0.5, windMs = 4.0),
             midWeatherDays = emptyList(),
-            warning = warning,
+            warning = warningNear,
             tideDay = null
         )
         assertTrue(evToday.isNoGo)

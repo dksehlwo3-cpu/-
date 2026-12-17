@@ -166,10 +166,16 @@ object FishingAdvisor {
         val mulddae = MulddaeCalculator.mulddae(lunar.day, mode)
         val (flowPct, flowLbl) = waterFlowPercent(mulddae, tideDay)
 
-        val hasAnyWarning = warning?.warnings?.isNotEmpty() == true
-        val hasActiveWarning = hasAnyWarning && (date == today || date == today.plusDays(1))
-        if (hasActiveWarning) {
-            val wTitle = warning?.warnings?.firstOrNull().orEmpty()
+        val activeWarnings = warning?.warnings.orEmpty()
+        val hasAnyWarning = activeWarnings.isNotEmpty()
+        val isOuterPoint = currentStrength == CurrentStrength.STRONG
+        val blockingWarnings = activeWarnings.filter { w ->
+            val isFarOuter = w.contains("바깥먼바다") || (w.contains("먼바다") && !isOuterPoint)
+            !isFarOuter
+        }
+        val hasBlockingToday = blockingWarnings.isNotEmpty() && date == today
+        if (hasBlockingToday) {
+            val wTitle = blockingWarnings.first()
             return DayFishingEval(
                 date = date,
                 boatScore = 0,
